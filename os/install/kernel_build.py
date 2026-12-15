@@ -37,9 +37,9 @@ def copy(source, target, mode=None):
 def prepare_rescue(target, rescue, output, ssh, *, regdb=None):
     for name in SUPPORT_DIRS:
         (rescue / name).mkdir(parents=True, exist_ok=True)
-    rescue_files = ['bin/busybox', 'lib/libc.so.6', 'lib/ld-linux-mipsn8.so.1']
+    rescue_files = ['bin/busybox', 'lib/libc.so.6', 'lib/libresolv.so.2', 'lib/ld-linux-mipsn8.so.1']
     if getattr(ssh, 'receipt', None) != {'profile': 'disabled'}:
-        rescue_files.extend(['usr/sbin/dropbear', 'lib/libresolv.so.2', 'usr/lib/libcrypt.so.2'])
+        rescue_files.extend(['usr/sbin/dropbear', 'usr/lib/libcrypt.so.2'])
     for name in rescue_files:
         copy(target / name, rescue / name, 0o755)
     for name in ('passwd', 'shadow', 'group', 'nsswitch.conf', 'hosts'):
