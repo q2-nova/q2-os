@@ -1,14 +1,14 @@
 name: Portal OS checks
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/portal-checks.yml'
       - 'os/install/portal_artifact.py'
       - 'os/install/test_portal_*.py'
       - 'os/install/integration/usr/libexec/q2-network/**'
-      - 'os/portal_phone_runtime.py'
-      - 'os/test_portal_phone.py'
 
 permissions:
   contents: read

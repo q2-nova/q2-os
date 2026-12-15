@@ -198,19 +198,38 @@ run_service() {
     while [ "$failures" -lt 3 ]; do
         select_player
         bootmark player-launch-requested
+        run_start=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
         "$PLAYER" --mainline --data "$STATE_ROOT/Q2Navidrome" >> "$LOG/player.log" 2>&1 &
         player=$!
         player_start=$(player_start_ticks "$player" 2>/dev/null) || player_start=
         echo "$player" > "$RUN/player.pid"
         if wait "$player"; then code=0; else code=$?; fi
+        run_end=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
         record_player_exit "$code" unexpected-exit
         player=
         [ ! -x "$APP_UPDATE" ] || "$APP_UPDATE" failed || fail 'trial rollback failed'
         rm -f "$RUN/player.pid" "$RUN/ready"
-        if [ "$code" -ne 0 ]; then failures=$((failures+1)); fi
+        if [ "$code" -ne 0 ]; then
+            case "$run_start:$run_end" in
+                *[!0-9:]*) ;;
+                *) if [ "$((run_end - run_start))" -ge 60 ]; then failures=0; fi ;;
+            esac
+            failures=$((failures+1))
+        fi
         [ "$failures" -lt 3 ] || break
         sleep 1
     done
+    # Avoid leaving the device in a pitch-black zombie state with backlight=0
+    # and kernel watchdogd keeping Linux alive indefinitely: record the event
+    # and trigger a clean power-off when running on real installed storage.
+    if [ -d "$STATE_ROOT" ] && [ -w "$STATE_ROOT" ]; then
+        h="$STATE_ROOT/power-history"
+        { tail -n 63 "$h" 2>/dev/null; echo "service-crash-poweroff up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0) rtc=$(date +%s 2>/dev/null || echo 0) failures=$failures"; } > "$h.new" 2>/dev/null &&
+            mv "$h.new" "$h" 2>/dev/null || :
+    fi
+    if [ -x /sbin/q2-safe-poweroff ] && [ ! -e "$RUN/rescue" ]; then
+        /sbin/q2-safe-poweroff || :
+    fi
     fail 'player restart limit reached; diagnostics remain active'
 }
 # Serialise the complete parent start handshake against stop/hold/resume.

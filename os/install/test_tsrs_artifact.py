@@ -65,15 +65,17 @@ class StandaloneDaemon(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'source_commit differs'):
             tsrs_artifact.admit(self.bundle)
 
-    def test_selected_release_source_keeps_upstream_and_patch_pins(self):
+    def test_selected_release_source_admits_updated_patch_with_valid_hashes(self):
         chosen = 'b' * 40
         self.record['source_commit'] = chosen
+        self.record['patch_sha256'] = '0' * 64
         self.write_record()
         _, _, admission = tsrs_artifact.admit(self.bundle, chosen)
         self.assertEqual(admission['source_commit'], chosen)
-        self.record['patch_sha256'] = '0' * 64
+        self.assertEqual(admission['patch_sha256'], '0' * 64)
+        self.record['patch_sha256'] = 'not-a-digest'
         self.write_record()
-        with self.assertRaisesRegex(ValueError, 'patch_sha256 differs'):
+        with self.assertRaisesRegex(ValueError, 'patch_sha256 must be a 64-hex'):
             tsrs_artifact.admit(self.bundle, chosen)
 
     def test_wrong_recipient_despite_matching_digest(self):

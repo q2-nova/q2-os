@@ -33,7 +33,8 @@ def verify(platform, sdk_bundle, commit):
 SDK_INPUTS = (
     'LICENSE', 'os/build.py', 'os/fork_checkout.py', 'os/Containerfile', 'os/Config.in', 'os/external.desc',
     'os/external.mk', 'os/configs', 'os/busybox.fragment', 'os/package',
-    'os/platform', 'os/probes', 'os/overlay', 'os/patches/packages',
+    'os/platform/display.c', 'os/platform/input.c', 'os/platform/q2platform.h',
+    'os/patches/packages',
     'os/post-build.py', 'os/fixtures.py', 'os/compatibility.py',
     'os/compat/inputs.json', 'os/timezone_data.py', 'os/timezones',
 )

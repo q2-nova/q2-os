@@ -11,7 +11,6 @@ from build import ROOT, WORK, run, sha
 from compose_ci import RELEASE_FILES, restore_platform
 from fork_checkout import verify
 from install.kernel_base import produce, source_commit, verify_base
-import portal_phone_runtime
 import sdk_platform
 import sdk_release
 
@@ -29,7 +28,6 @@ def platform_assets(assets, commit):
                    for name in RELEASE_FILES)
     if sdk_release.regular(assets, 'RELEASE-SHA256SUMS').read_text() != sums:
         raise ValueError('stock input files differ from the tagged release checksums')
-    verify_base(assets, platform)
     return platform
 
 
@@ -41,8 +39,7 @@ def wifi_inputs(directory):
     binaries = {name: sha(sdk_release.regular(directory / 'bin', name)) for name in SUPPLICANT}
     if expected.get('binaries') != binaries or expected.get('profile') != 'WPA2 internal crypto':
         raise ValueError('Wi-Fi supplicant differs from the supported WPA2 profile receipt')
-    return {'supplicant_receipt_sha256': sha(receipt),
-            'portal_radio_receipt_sha256': portal_phone_runtime.admit(directory)['receipt_sha256']}
+    return {'supplicant_receipt_sha256': sha(receipt)}
 
 
 def restore(assets, working):

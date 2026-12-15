@@ -195,8 +195,12 @@ int main(void)
         struct timespec t;
         pause_seconds(1);
         clock_gettime(CLOCK_MONOTONIC, &t);
-        if (tick % PREFER_SECONDS == 0) { each_named("tailscaled", 0); each_named("tsrsd", 0); }
         long available = sample(meminfo, "MemAvailable:"), faults = faults_now(vmstat);
+        /* Avoid scanning /proc twice every 10 s when memory is comfortable. */
+        if ((available >= 0 && available < 24576 && tick % PREFER_SECONDS == 0) || tick % 60 == 0) {
+            each_named("tailscaled", 0);
+            each_named("tsrsd", 0);
+        }
         if (available < 0 || faults < 0 || previous < 0) { previous = faults; continue; }
         long delta = faults - previous; previous = faults;
         int action = guard_step(&g, available, delta, t.tv_sec * 1000LL + t.tv_nsec / 1000000);
@@ -224,6 +228,14 @@ int main(void)
             if (!fork()) {
                 struct sched_param normal = {0};
                 sched_setscheduler(0, SCHED_OTHER, &normal);
+                FILE *hist = fopen("/state/power-history", "a");
+                if (hist) {
+                    fprintf(hist, "memory-guard-reboot up=%ld.%02ld avail=%ldk faults=%ld\n",
+                            (long)t.tv_sec, (long)(t.tv_nsec / 10000000), available, delta);
+                    fflush(hist);
+                    fsync(fileno(hist));
+                    fclose(hist);
+                }
                 sync();
                 reboot(RB_AUTOBOOT);
                 _exit(127);

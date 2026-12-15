@@ -121,8 +121,8 @@ unrecoverable without boot ROM USB access.
 
 | Path | Level | Notes |
 | --- | --- | --- |
-| Power-key force-off | device-verified | AXP2101 `0x22 = 0x02` (button power-off enabled, off not restart), `0x27 = 0x1d` (10 s off, 512 ms on). `0x21 = 0x01` after a power-key shutdown. A hardware power cut independent of software |
-| Previous held at power-on | stock firmware, emulator | Boots kernel2 and rootfs2 without a working main system. With Shanling's `recovery-update/` on the card it rewrites mtd1 and mtd2. The Q2 Pod project documents the same procedure |
+| Power-key force-off | device-verified | The **Center** (wheel push) button is the hardware Power key (`KEY_POWER` / PE31). AXP2101 `0x22 = 0x02` (button power-off enabled, off not restart), `0x27 = 0x1d` (10 s off, 512 ms on). `0x21 = 0x01` after a power-key shutdown. A hardware power cut independent of software |
+| Previous held at power-on | stock firmware, emulator | From off, hold **Previous**, then press and hold **Center** (Power). Boots kernel2 and rootfs2 without a working main system. With Shanling's `recovery-update/` on the card it rewrites mtd1 and mtd2. The Q2 Pod project documents the same procedure |
 | `ota` record | stock firmware, emulator | `ota:kernel2` boots the recovery slot; written by the stock updater |
 | Stock firmware update from the card | stock firmware | Uses the `ota` path; rewrites mtd1 and mtd2 only |
 | Boot ROM USB boot | unverified | Ingenic boot ROMs fall back to USB boot when no valid SPL is found. Whether any Q2 button drives a `boot_sel` pad is not known; button trials with a USB monitor attached showed no USB boot device |

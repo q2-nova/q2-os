@@ -4,11 +4,10 @@
 # (pm-q2-perf-mem), then the thrash guard (os/probes/memory-guard.c). Started
 # by the player service, never stopped by it.
 grep -qw q2.diagnostic=1 /proc/cmdline && exit 0
-# 24 MiB of swap, about the player's and tailscaled's anonymous memory
-# (24-26 MB on V0.123); at lzo-rle's 2.5-3.5:1 it holds that in 7-10 MB.
-# mem_limit caps the compressed store at 12 MiB if pages compress worse.
-ZRAM_SIZE=24M
-ZRAM_LIMIT=12M
+# 16 MiB of swap with a matching 16 MiB compressed memory limit so swap-out
+# never fails with -ENOMEM when pages compress poorly.
+ZRAM_SIZE=16M
+ZRAM_LIMIT=16M
 ZRAM_ALGORITHM=lzo-rle
 # 0: no MGLRU working-set floor. At 1000, kswapd asked the OOM killer (order 0,
 # GFP_KERNEL) under heavy streaming reads with about 80 MB available, three

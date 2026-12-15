@@ -8,6 +8,7 @@
 #include <linux/fb.h>
 #include <linux/kd.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -45,15 +46,47 @@ static int note(int x, int y)
         (y * 55 + (x - 6) * 10) < 1265;
 }
 
+static uint32_t splash_pixel(int x, int y)
+{
+    if (note(x, y)) return 0xffc0c0c0;
+    /* Subtle static progress track beneath the emblem so boot activity is obvious. */
+    if (y >= 224 && y < 228 && x >= 127 && x < 248) {
+        return (x < 172) ? 0xff808080 : 0xff282828;
+    }
+    return 0xff101010;
+}
+
 static void paint(uint8_t *pixels, uint32_t pitch)
 {
     memset(pixels, 0, (size_t)pitch * 375);
     for (int row = 0; row < 375; ++row)
         for (int col = 0; col < 320; ++col) {
             /* Same clockwise scanout mapping as os/platform/display.c. */
-            uint32_t pixel = note(row, 319 - col) ? 0xffc0c0c0 : 0xff101010;
+            uint32_t pixel = splash_pixel(row, 319 - col);
             memcpy(pixels + (size_t)row * pitch + col * 4, &pixel, 4);
         }
+}
+
+static void ensure_backlight(void)
+{
+    /* The device tree starts pwm_bl at brightness 0. Raise it to a gentle
+     * boot level when dark so the splash is actually visible before q2nd. */
+    unsigned maximum = 0, current = 0;
+    FILE *f = fopen("/sys/class/backlight/backlight/max_brightness", "r");
+    if (!f) return;
+    int valid = fscanf(f, "%u", &maximum) == 1 && maximum > 0 && maximum <= 65535;
+    fclose(f);
+    if (!valid) return;
+    f = fopen("/sys/class/backlight/backlight/brightness", "r");
+    if (f) {
+        if (fscanf(f, "%u", &current) != 1) current = 0;
+        fclose(f);
+    }
+    if (current != 0) return;
+    f = fopen("/sys/class/backlight/backlight/brightness", "w");
+    if (!f) return;
+    (void)fprintf(f, "%u\n", (maximum * 55 + 99) / 100);
+    (void)fclose(f);
 }
 
 int main(void)
@@ -93,6 +126,7 @@ int main(void)
     /* No delay: this requests scanout; optical visibility is a separate metric.
      * Close only releases this file reference, not the kernel client's buffer. */
     if (ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK)) goto done;
+    ensure_backlight();
     status = 0;
 done:
     free(pixels);

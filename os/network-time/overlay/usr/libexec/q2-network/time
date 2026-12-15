@@ -43,6 +43,10 @@ record_sync() {
         fi
     fi
 }
+has_default_route() {
+    [ -r "$PROC/net/route" ] || return 0
+    awk 'NR > 1 && $2 == "00000000" { found = 1; exit } END { exit !found }' "$PROC/net/route" 2>/dev/null
+}
 watch() {
     mkdir "$RUN/service.lock" 2>/dev/null || fail 'service already active or lock needs recovery'
     daemon=
@@ -56,6 +60,7 @@ watch() {
     }
     trap cleanup EXIT
     trap 'exit 0' HUP INT TERM
+    trap ':' USR1
     echo $$ > "$RUN/service.pid"
     [ ! -S "$RUN/chronyd.sock" ] || fail 'unowned chrony socket'
     # Single restart rotation keeps service logs in RAM. No chrony file logging.
@@ -64,7 +69,9 @@ watch() {
     daemon=$!
     rtc_saved=0
     while kill -0 "$daemon" 2>/dev/null; do
-        if "$CHRONYC" -h "$RUN/chronyd.sock" waitsync 1 >/dev/null 2>&1; then
+        if ! has_default_route; then
+            delay=120
+        elif "$CHRONYC" -h "$RUN/chronyd.sock" waitsync 1 >/dev/null 2>&1; then
             record_sync
             # Synchronised and the RTC written: nothing is left to poll. Wait
             # on the daemon itself instead of a chronyc and a sleep a minute.
@@ -93,6 +100,7 @@ main() {
             # Retry DNS immediately when DHCP supplies a route/resolver. A
             # concurrently starting daemon will retry through its normal loop.
             "$CHRONYC" -h "$RUN/chronyd.sock" online >/dev/null 2>&1 || :
+            if owned; then kill -USR1 "$pid" 2>/dev/null || :; fi
             ;;
         stop)
             if owned; then

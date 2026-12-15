@@ -114,11 +114,17 @@ card_mount_options() {
     if ! have_card_fsck; then
         bootmark usb-card-check-unavailable
         : > "$RUN/card-unchecked"
-    elif ! card_fsck; then
-        bootmark usb-card-check-failed
-        : > "$RUN/card-readonly"
-        echo ro,nosuid,nodev,noexec
-        return
+    else
+        : > "$RUN/usb-card-dirty"
+        fsck_ok=1
+        card_fsck || fsck_ok=0
+        rm -f "$RUN/usb-card-dirty"
+        if [ "$fsck_ok" = 0 ]; then
+            bootmark usb-card-check-failed
+            : > "$RUN/card-readonly"
+            echo ro,nosuid,nodev,noexec
+            return
+        fi
     fi
     echo nosuid,nodev,noexec
 }

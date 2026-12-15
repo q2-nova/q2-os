@@ -105,25 +105,16 @@ else
         fail 'PMIC battery driver did not bind; codec power-up was not attempted.'
 fi
 
-if [ "$need_audio" = 1 ]; then
-    if [ "$scope" = all ]; then
-        (trap - EXIT HUP INT TERM; audio_bringup) &
-        audio_pid=$!
-    else
-        audio_bringup
-    fi
-fi
-
 if [ "$scope" = all ]; then
     clicker_driver=$(clicker_module /sys/firmware/devicetree/base/clicker/compatible)
-    # Only panel dependencies precede the splash. Wheel, gauge, RTC and clicker
-    # are still required for player admission, but do not supply the display.
+    # Only panel dependencies precede the splash. Audio, wheel, gauge, RTC and
+    # clicker follow immediately after the splash lights the screen.
     for driver in pwm-ingenic-x2000 pwm_bl panel-shanling-q2 ingenic-x2000-dsi ingenic-x2000-dpu; do
         load "$driver"
     done
     [ -c /dev/dri/card0 ] || fail 'Display DRM device is absent.'
-    # Draw before the audio join/state/network/player startup. Failure is
-    # nonfatal: preserve normal display admission and record no success marker.
+    # Draw before the audio fork/join, state, network or player startup. Failure
+    # is nonfatal: preserve normal display admission and record no success marker.
     # No second display owner persists; fbdev yields to the normal KMS player.
     if [ ! -e /run/q2/init-splash-complete ] && [ -x /sbin/q2-init-splash ]; then
         bootmark init-splash-begin
@@ -133,6 +124,11 @@ if [ "$scope" = all ]; then
         else
             bootmark init-splash-failed
         fi
+    fi
+    : > /run/q2/init-splash-attempted
+    if [ "$need_audio" = 1 ]; then
+        (trap - EXIT HUP INT TERM; audio_bringup) &
+        audio_pid=$!
     fi
     for driver in shanling-q2-wheel cw2015_battery rtc-jz4740 "$clicker_driver"; do
         load "$driver"
@@ -163,5 +159,7 @@ if [ "$scope" = all ]; then
         [ "$audio_status" = 0 ] || fail 'Audio bring-up failed; player admission withheld.'
     fi
     : > /run/q2/peripherals-ready
+elif [ "$need_audio" = 1 ]; then
+    audio_bringup
 fi
 echo "Q2 $scope drivers ready; physical output and input remain to be checked." | tee -a "$log"

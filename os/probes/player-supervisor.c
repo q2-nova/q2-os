@@ -194,11 +194,15 @@ int main(void) {
             fflush(stdout); close(fd); return 3;
         }
         long long feeding=now();
-        if(keepalive_late(fed,feeding)) journal("keepalive %lld ms after the previous one",feeding-fed);
-        if(ioctl(fd,WDIOC_KEEPALIVE,NULL)) { journal("keepalive failed"); return 2; }
-        fed=feeding;
-        struct pollfd p={.fd=sock,.events=POLLIN}; poll(&p,1,200);
+        if(!fed || feeding-fed>=500) {
+            if(keepalive_late(fed,feeding)) journal("keepalive %lld ms after the previous one",feeding-fed);
+            if(ioctl(fd,WDIOC_KEEPALIVE,NULL)) { journal("keepalive failed"); return 2; }
+            fed=feeding;
+        }
+        struct pollfd p={.fd=sock,.events=POLLIN}; poll(&p,1,(live && confirmed) ? 750 : 200);
     }
+    int restore=15;
+    (void)ioctl(fd,WDIOC_SETTIMEOUT,&restore);
     int option=WDIOS_DISABLECARD;
     if(ioctl(fd,WDIOC_SETOPTIONS,&option)) return 2;
     long long tick=now();

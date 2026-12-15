@@ -17,11 +17,6 @@ def admit(directory, source_commit=None):
     """Return the verified daemon bytes, its third-party notices and their installed-image provenance."""
     directory = directory.resolve()
     pin = json.loads(PIN.read_text())
-    if source_commit is not None:
-        if not re.fullmatch('[0-9a-f]{40}', source_commit):
-            raise ValueError('TSRS release checkout requires a full source commit')
-        pin['source_commit'] = source_commit
-
     def read(name):
         source = directory / name
         if (source.is_symlink() or not source.is_file()
@@ -33,9 +28,19 @@ def admit(directory, source_commit=None):
     record = json.loads(raw_record)
     if not isinstance(record, dict) or record.get('passed') is not True or record.get('target') != 'q2':
         raise ValueError('tsrsd requires a passing standalone tsrs Q2 build')
-    for key in ('source_commit', 'tailscale_rs_commit', 'patch_sha256'):
-        if record.get(key) != pin[key]:
-            raise ValueError(f'tsrsd {key} differs from the OS pin')
+    if source_commit is not None:
+        if not re.fullmatch('[0-9a-f]{40}', source_commit):
+            raise ValueError('TSRS release checkout requires a full source commit')
+        if record.get('source_commit') != source_commit:
+            raise ValueError('tsrsd source_commit differs from the selected release checkout')
+        if not re.fullmatch('[0-9a-f]{40}', str(record.get('tailscale_rs_commit', ''))):
+            raise ValueError('tsrsd tailscale_rs_commit must be a 40-hex commit')
+        if not re.fullmatch('[0-9a-f]{64}', str(record.get('patch_sha256', ''))):
+            raise ValueError('tsrsd patch_sha256 must be a 64-hex digest')
+    else:
+        for key in ('source_commit', 'tailscale_rs_commit', 'patch_sha256'):
+            if record.get(key) != pin[key]:
+                raise ValueError(f'tsrsd {key} differs from the OS pin')
     binary = read('tsrsd')
     if len(binary) < 52 or binary[:7] != b'\x7fELF\x01\x01\x01' or binary[18:20] != b'\x08\x00':
         raise ValueError('tsrsd must be a little-endian ELF32 MIPS binary')
@@ -55,9 +60,9 @@ def admit(directory, source_commit=None):
     return binary, notices, {
         'sha256': record['q2_sha256'],
         'bytes': len(binary),
-        'source_commit': pin['source_commit'],
-        'tailscale_rs_commit': pin['tailscale_rs_commit'],
-        'patch_sha256': pin['patch_sha256'],
+        'source_commit': record['source_commit'],
+        'tailscale_rs_commit': record['tailscale_rs_commit'],
+        'patch_sha256': record['patch_sha256'],
         'notices_sha256': record['notices_sha256'],
         'record_sha256': sha256(raw_record),
     }

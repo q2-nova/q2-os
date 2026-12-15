@@ -28,7 +28,6 @@ import runtime_resources
 import startup_read_ahead
 import tsrs_artifact
 import third_party_notices
-import portal_phone_runtime
 import x2000_c
 from kernel_build import SUPPORT_DIRS, build_kernel, copy, engine, inside, prepare_rescue
 from kernel_base import install_base, source_commit
@@ -140,8 +139,8 @@ def main():
                         '(os/x2000_c.py). The rescue image keeps GCC. Needs --toolchain-repo.')
     p.add_argument('--toolchain-repo', type=Path,
                    help='with --x2000-c: the q2-toolchain checkout whose pinned X2000 compiler built it')
-    p.add_argument('--root-compression', choices=sorted(root_compression.SETTINGS), default=root_compression.DEFAULT,
-                   help='root SquashFS setting; the built kernel must read it')
+    p.add_argument('--root-compression', choices=sorted(root_compression.SETTINGS), default=None,
+                   help='root SquashFS setting; defaults to zstd19-128k when the kernel enables CONFIG_SQUASHFS_ZSTD, else xz-128k')
     p.add_argument('--bluetooth-firmware', type=Path,
                    help='locally sourced hardware Bluetooth firmware; never a QEMU fixture input')
     p.add_argument('--release-tag', default='unreleased', help='candidate release identity, matching its eventual update package')
@@ -183,7 +182,7 @@ def main():
         notices = third_party_notices.player(a.app.absolute(), app_sha, portal['sha256'])
         app_source = a.player_source.resolve()
         verify(app_source, app_commit)
-        portal_radio = portal_phone_runtime.admit(a.wifi_tools) if a.wifi_tools else None
+        portal_radio = None
     except (OSError, ValueError) as error:
         p.error(str(error))
     validate_timezone_data(a.buildroot_target)
@@ -221,6 +220,9 @@ def main():
     if a.wifi_tools:
         for name in ('wpa_supplicant', 'wpa_cli'):
             copy(a.wifi_tools / 'bin' / name, root / 'usr/sbin' / name, 0o755)
+        for script_name in ('wifi', 'dhcp'):
+            copy(HERE / 'integration/usr/libexec/q2-network' / script_name,
+                 root / 'usr/libexec/q2-network' / script_name, 0o755)
     tailscale = None
     if a.tailscale == 'go':
         tailscale = json.loads((a.tailscale_dir / 'TAILSCALE.json').read_text())
@@ -228,7 +230,8 @@ def main():
             source = a.tailscale_dir / name
             if sha(source) != tailscale['files'][name]['q2_sha256']: raise RuntimeError('Tailscale manifest mismatch')
             copy(source, root / 'usr/libexec/q2-network' / name, 0o755)
-    (root / 'etc/init.d/S60q2-mock').unlink(missing_ok=True)
+    for unused_init in ('S20q2-state', 'S40q2-usb', 'S60q2-mock', 'S78q2-bundle', 'S98q2-confirm', 'S99q2-ready'):
+        (root / 'etc/init.d' / unused_init).unlink(missing_ok=True)
     fixtures = root / 'usr/share/q2-fixtures'
     if fixtures.exists(): shutil.rmtree(fixtures)
     (root / 'etc/q2-defaults/mainline.toml').write_text('[server]\nurl = ""\nuser = ""\npassword = ""\n')
@@ -246,8 +249,6 @@ def main():
     (root / 'sbin/q2-sim-ready').unlink(missing_ok=True)
     if a.qemu_fixture:
         copy(HERE / 'qemu-ready', root / 'sbin/q2-sim-ready', 0o755)
-    if portal_radio is not None:
-        portal_phone_runtime.install(root, a.wifi_tools, portal_radio)
     bluetooth = bluetooth_source = None
     if a.bluetooth_firmware:
         if stock_base:
@@ -267,7 +268,14 @@ def main():
     engine([compiler, '-Os', '-Wall', '-Wextra', '-Werror',
             inside(ROOT / 'os/platform/usb-status.c'), '-o', inside(root / 'usr/sbin/q2-usb-status'),
             '-L' + inside(root / 'usr/lib'), '-lq2platform'], 'q2-os-build')
-    for source, dest in [(ROOT / 'os/platform/usb-auto-events.c', root / 'usr/sbin/q2-usb-auto-events'), (HERE / 'ubi-attach.c', root / 'sbin/q2-ubi-attach'), (HW / 'update/q2-hw-update.c', root / 'sbin/q2-hw-update')]:
+    for source, dest in [
+        (ROOT / 'os/platform/usb-auto-events.c', root / 'usr/sbin/q2-usb-auto-events'),
+        (HERE / 'ubi-attach.c', root / 'sbin/q2-ubi-attach'),
+        (HW / 'update/q2-hw-update.c', root / 'sbin/q2-hw-update'),
+        (HW / 'init-splash.c', root / 'sbin/q2-init-splash'),
+        (ROOT / 'os/probes/player-supervisor.c', root / 'usr/sbin/q2-player-supervisor'),
+        (ROOT / 'os/probes/memory-guard.c', root / 'usr/sbin/q2-memory-guard'),
+    ]:
         engine([compiler, '-Os', '-Wall', '-Wextra', '-Werror', inside(source), '-o', inside(dest)], 'q2-os-build')
     epoch = LOCK['source_date_epoch']
     os_commit = source_commit()
@@ -286,10 +294,6 @@ def main():
     # Keep the watcher and its target event executable together in both fresh
     # builds and refresh workflows. A script-only image cannot return on eject.
     usb_runtime = validate_usb_runtime(root, a.qemu_user if a.qemu_user.is_file() else None)
-    if portal_radio is not None:
-        portal_phone_runtime.validate(root, portal_radio)
-        if portal_phone_runtime.admit(a.wifi_tools) != portal_radio:
-            raise ValueError('private AP radio tool inputs changed during composition')
     verify(app_source, app_commit)
     installed_portal = root / portal_artifact.INSTALLED
     if (installed_portal.resolve() != installed_portal or not installed_portal.is_file()
@@ -300,23 +304,25 @@ def main():
         raise RuntimeError('runtime resources changed during build')
     # Every installed Rust binary carries the notices its build recorded.
     third_party_notices.validate(root, notice_hashes)
-    root_compression.kernel_reads(a.root_compression, config)
+    root_comp = (a.root_compression
+                 or ('zstd19-128k' if 'CONFIG_SQUASHFS_ZSTD=y' in config.splitlines() else root_compression.DEFAULT))
+    root_compression.kernel_reads(root_comp, config)
     installed_app = root / 'usr/bin/q2nd'
     if (installed_app.resolve() != installed_app or not installed_app.is_file()
             or sha(installed_app) != app_sha or sha(a.app) != app_sha):
         raise RuntimeError('staged canonical app differs from the build input')
     startup_profile = startup_read_ahead.sidecar(a.app.absolute().parent)
     startup = startup_read_ahead.install(root, startup_profile,
-                                        root_compression.setting(a.root_compression)['block'])
+                                        root_compression.setting(root_comp)['block'])
     # The player may use this digest when its executable and this file are
     # on the same immutable SquashFS root.
     release_metadata.write(root, release_metadata.record(
         root, release_tag=a.release_tag, qemu_fixture=a.qemu_fixture,
         kernel_source_commit=source_record['commit'], app_source_commit=app_commit, app_sha256=app_sha,
         portal_helper=portal, portal_phone_radio=portal_radio))
-    engine(['mksquashfs', inside(root), inside(out / 'rootfs.squashfs'), '-noappend', '-all-root', *root_compression.args(a.root_compression), '-no-xattrs', '-mkfs-time', str(epoch)], 'q2-os-build')
+    engine(['mksquashfs', inside(root), inside(out / 'rootfs.squashfs'), '-noappend', '-all-root', *root_compression.args(root_comp), '-no-xattrs', '-mkfs-time', str(epoch)], 'q2-os-build')
     squashfs((out / 'rootfs.squashfs').read_bytes())
-    compression = root_compression.verify(out / 'rootfs.squashfs', a.root_compression)
+    compression = root_compression.verify(out / 'rootfs.squashfs', root_comp)
     manifest = {'os_source_commit': os_commit, 'profile': 'split-installed-candidate', 'hardware_qualified': False, 'emulator_shell': False,
                 'qemu_fixture': a.qemu_fixture, 'kernel_source_commit': source_record['commit'],
                 'root_compression': compression,

@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/q2-nova/tsrs.git",
-  "source_commit": "048d0727b41df784b96b758e5cb5e528598be0b4",
+  "source_commit": "a35ec49bea26c93d07a7269cfe6c27fec0d7f82c",
   "tailscale_rs_commit": "e88a60083ed2b9b2b8fd62733fe86ea887e72780",
-  "patch_sha256": "d35c5c6061bd7e7393caec322bfd4855f684c5082361cde9a22eca63fa569114"
+  "patch_sha256": "37a8b817d4e8bab9645a27a178fae3fd06e2c0505274d62d34817bf9ad7b1026"
 }

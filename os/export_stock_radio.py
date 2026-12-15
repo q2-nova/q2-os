@@ -14,7 +14,6 @@ import tempfile
 from build import ROOT, fetch, sha
 from compose_stock import STOCK_MANIFEST, wifi_inputs
 from install import kernel_base, stock_regdb
-from portal_phone_runtime import NAMES as PHONE_TOOLS, NETWORK, SOURCES as PHONE_SOURCES
 from sdk_release import read_json, regular
 
 PREFIX = 'mipsel-buildroot-linux-gnu-'
@@ -23,10 +22,6 @@ DRIVER_RECIPE = ROOT / 'kernel/rtl8733bs/prepare.py'
 LIBNL = ('libnl-3.a', 'libnl-genl-3.a')
 LINKS = {
     'wpa_supplicant': ('wpa_supplicant-2.12/wpa_supplicant', ('PKG_CONFIG=false',)),
-    'hostapd': ('hostapd-2.12/hostapd', ('PKG_CONFIG=false',)),
-    'iw': ('iw-6.17', ('NO_PKG_CONFIG=1',
-                      'CFLAGS=-Os -I/wifi/sysroot/usr/include/libnl3 -DCONFIG_LIBNL30',
-                      'LIBS=-L/wifi/sysroot/usr/lib -lnl-genl-3 -lnl-3 -lm')),
 }
 
 
@@ -137,7 +132,6 @@ def image_readback(image, stage, kernel, wifi):
             or manifest.get('artifacts', {}).get('xImage') != kernel['artifacts']['xImage']):
         raise ValueError('stock image does not match the radio kit')
     tools = {name: f'usr/sbin/{name}' for name in ('wpa_supplicant', 'wpa_cli')}
-    tools.update({name: str(NETWORK / name) for name in PHONE_TOOLS})
     expected = {path: sha(regular(wifi / 'bin', name)) for name, path in tools.items()}
     expected[f"lib/modules/{kernel['kernel_release']}/extra/8733bs.ko"] = kernel['modules']['extra/8733bs.ko']
     with tempfile.TemporaryDirectory(dir=stage, prefix='readback-') as directory:
@@ -172,7 +166,7 @@ def export(kit, image, sdk, output):
         stage = Path(temporary)
         sources = stage / 'sources'
         sources.mkdir()
-        pins = module(WIFI_RECIPE).SOURCES | PHONE_SOURCES
+        pins = module(WIFI_RECIPE).SOURCES
         for url, expected in pins.values():
             path = regular(wifi, url.rsplit('/', 1)[1])
             if sha(path) != expected:
@@ -185,10 +179,9 @@ def export(kit, image, sdk, output):
         shutil.copyfile(path, sources / path.name)
         configurations = stage / 'build-config'
         configurations.mkdir()
-        for program in ('wpa_supplicant', 'hostapd'):
+        for program in ('wpa_supplicant',):
             shutil.copyfile(wifi / LINKS[program][0] / '.config', configurations / (program + '.config'))
-        for recipe in (WIFI_RECIPE, ROOT / 'os/portal_phone_runtime.py'):
-            shutil.copyfile(recipe, configurations / recipe.name)
+        shutil.copyfile(WIFI_RECIPE, configurations / WIFI_RECIPE.name)
 
         baseline = stage / 'libnl'
         baseline.mkdir()

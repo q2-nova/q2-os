@@ -60,7 +60,7 @@ static void line(int x0,int y0,int x1,int y1,uint32_t color) {
 static void circle(int x,int y,int r,uint32_t color) {
  for(int j=-r;j<=r;j++)for(int i=-r;i<=r;i++)if(i*i+j*j<=r*r)box(x+i,y+j,1,1,color);
 }
-static void render(const char *phase,const char *error) {
+static void render(const char *phase,const char *error,int dirty) {
  const uint32_t ink=0x22354b,accent=0x226aac,muted=0x576778;
  for(unsigned i=0;i<WIDTH*HEIGHT;i++)pixels[i]=0xf3f5f7;
  text("USB Drive Mode",35,3,ink);box(65,67,245,2,0xcbd4df);
@@ -77,7 +77,7 @@ static void render(const char *phase,const char *error) {
   text("Finishing setup",173,2,ink);text("Please wait",202,2,muted);
   text("Card is local again",246,1,muted);
  } else if(!strcmp(phase,"returning")) {
-  text("Returning to player",173,2,ink);text("Please wait",202,2,muted);
+  text(dirty?"Checking microSD card":"Returning to player",173,2,ink);text("Please wait",202,2,muted);
  } else if(!strcmp(phase,"preparing") || !strcmp(phase,"detached") || !strcmp(phase,"armed")) {
   text("Connecting to computer",173,2,ink);text("Please wait",202,2,muted);
  } else {
@@ -122,27 +122,29 @@ int main(int argc,char **argv) {
 #endif
   else return 2;
  }
- if(output){render(phase,error);return snapshot(output)?1:0;}
+ if(output){render(phase,error,0);return snapshot(output)?1:0;}
  if(chdir("/"))return 1;
- char phase_path[512],error_path[512],ready[512],last[512],held[512];
+ char phase_path[512],error_path[512],ready[512],last[512],held[512],dirty_path[512];
  if(snprintf(phase_path,sizeof phase_path,"%s/usb-storage/phase",run)>=(int)sizeof phase_path ||
     snprintf(error_path,sizeof error_path,"%s/usb-storage/error",run)>=(int)sizeof error_path ||
     snprintf(ready,sizeof ready,"%s/usb-status.ready",run)>=(int)sizeof ready ||
     snprintf(last,sizeof last,"%s/usb-status.ppm",run)>=(int)sizeof last ||
-    snprintf(held,sizeof held,"%s/../q2nd/start-held",run)>=(int)sizeof held)return 2;
+    snprintf(held,sizeof held,"%s/../q2nd/start-held",run)>=(int)sizeof held ||
+    snprintf(dirty_path,sizeof dirty_path,"%s/usb-card-dirty",run)>=(int)sizeof dirty_path)return 2;
  signal(SIGTERM,stop_signal);signal(SIGINT,stop_signal);
  struct display *display=q2_display_open();if(!display){perror("USB status display");return 1;}
- char old_phase[64]="",old_error[64]="",new_phase[64],new_error[64];int first=1,result=0;
+ char old_phase[64]="",old_error[64]="",new_phase[64],new_error[64];int old_dirty=0,first=1,result=0;
  while(!stopped) {
   metadata(phase_path,new_phase,sizeof new_phase);metadata(error_path,new_error,sizeof new_error);
   if(!*new_phase)strcpy(new_phase,access(held,F_OK)==0?"local-ready":"returning");
-  if(first || strcmp(old_phase,new_phase) || strcmp(old_error,new_error)) {
-   render(new_phase,new_error);
+  int new_dirty=access(dirty_path,F_OK)==0;
+  if(first || strcmp(old_phase,new_phase) || strcmp(old_error,new_error) || old_dirty!=new_dirty) {
+   render(new_phase,new_error,new_dirty);
    if(q2_display_present(display,pixels,WIDTH*HEIGHT) || backlight(1)){perror("USB status present");result=1;break;}
 #ifdef USB_STATUS_HEADLESS
    if(snapshot(last)){result=1;break;}
 #endif
-   strcpy(old_phase,new_phase);strcpy(old_error,new_error);
+   strcpy(old_phase,new_phase);strcpy(old_error,new_error);old_dirty=new_dirty;
    if(first) {FILE *f=fopen(ready,"w");if(!f){result=1;break;}fprintf(f,"%ld\n",(long)getpid());if(fclose(f)){result=1;break;}first=0;}
   }
   struct timespec delay={.tv_sec=0,.tv_nsec=250000000};nanosleep(&delay,NULL);

@@ -16,8 +16,6 @@ import tarfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'os'))
-import portal_phone_runtime
 SOURCES = {
     'libnl-3.12.0': ('https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz',
                    'fc51ca7196f1a3f5fdf6ffd3864b50f4f9c02333be28be4eeca057e103c0dd18'),
@@ -57,27 +55,17 @@ def main():
     p.add_argument('--buildroot-output', type=Path, required=True)
     p.add_argument('--output', type=Path, default=ROOT / 'build/os/hardware-wifi-tools')
     p.add_argument('--wpa3', action='store_true', help='optional SAE/PMF profile; use a separate output directory')
-    p.add_argument('--phone-only', action='store_true', help='build only the private portal phone AP payload')
     a = p.parse_args()
-    if a.phone_only and a.wpa3:
-        p.error('--phone-only does not build a supplicant')
     out = a.output.resolve()
-    common = Path(subprocess.check_output(
-        ['git', '-C', str(ROOT), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-        text=True).strip()).parent
-    if not out.is_relative_to(ROOT / 'build') and not (
-            a.phone_only and out.is_relative_to(common / 'build')):
+    if not out.is_relative_to(ROOT / 'build'):
         p.error('output must be under build/')
-    if (out / 'portal-phone.json').exists():
-        p.error('use a fresh output to preserve the existing radio receipt')
     out.mkdir(parents=True, exist_ok=True)
-    phone_recipes = portal_phone_runtime.recipes()
-    sources = dict(SOURCES if not a.phone_only else {'libnl-3.12.0': SOURCES['libnl-3.12.0']})
+    sources = dict(SOURCES)
     if a.wpa3:
         if out == ROOT / 'build/os/hardware-wifi-tools':
             p.error('--wpa3 requires an explicit isolated --output')
         sources['openssl-3.6.5'] = OPENSSL
-    for name, (url, expected) in (sources | portal_phone_runtime.SOURCES).items():
+    for name, (url, expected) in sources.items():
         archive = out / url.rsplit('/', 1)[1]
         if not archive.exists():
             with urllib.request.urlopen(url, timeout=60) as response:
@@ -95,9 +83,6 @@ def main():
 CC=mipsel-buildroot-linux-gnu-gcc ./configure --host=mipsel-buildroot-linux-gnu --prefix=/usr --disable-cli --disable-pthreads --disable-shared --enable-static
 make -j4
 make DESTDIR=/wifi/sysroot install'''])
-    if a.phone_only:
-        portal_phone_runtime.build(out, engine, phone_recipes)
-        return
     if a.wpa3:
         engine('openssl-3.6.5', ['sh', '-ec', '''export PATH=/br/host/bin:$PATH
 ./Configure linux-generic32 --cross-compile-prefix=mipsel-buildroot-linux-gnu- --prefix=/usr --libdir=lib \
@@ -112,7 +97,6 @@ make DESTDIR=/wifi/sysroot install_dev'''])
     for name in ('wpa_supplicant', 'wpa_cli'):
         engine('', ['/br/host/bin/mipsel-buildroot-linux-gnu-strip', '-o', '/wifi/bin/' + name,
                     '/wifi/wpa_supplicant-2.12/wpa_supplicant/' + name])
-    portal_phone_runtime.build(out, engine, phone_recipes)
     (out / 'artifact.json').write_text(json.dumps({
         'sources': sources, 'binaries': {n: digest(out / 'bin' / n) for n in ('wpa_supplicant', 'wpa_cli')},
         'profile': 'WPA2/WPA3 SAE with PMF, static OpenSSL EC' if a.wpa3 else 'WPA2 internal crypto',

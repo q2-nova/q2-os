@@ -37,8 +37,10 @@ def copy(source, target, mode=None):
 def prepare_rescue(target, rescue, output, ssh, *, regdb=None):
     for name in SUPPORT_DIRS:
         (rescue / name).mkdir(parents=True, exist_ok=True)
-    for name in ('bin/busybox', 'usr/sbin/dropbear', 'lib/libc.so.6',
-                 'lib/ld-linux-mipsn8.so.1', 'lib/libresolv.so.2', 'usr/lib/libcrypt.so.2'):
+    rescue_files = ['bin/busybox', 'lib/libc.so.6', 'lib/ld-linux-mipsn8.so.1']
+    if getattr(ssh, 'receipt', None) != {'profile': 'disabled'}:
+        rescue_files.extend(['usr/sbin/dropbear', 'lib/libresolv.so.2', 'usr/lib/libcrypt.so.2'])
+    for name in rescue_files:
         copy(target / name, rescue / name, 0o755)
     for name in ('passwd', 'shadow', 'group', 'nsswitch.conf', 'hosts'):
         copy(target / 'etc' / name, rescue / 'etc' / name, 0o600 if name == 'shadow' else 0o644)
@@ -68,7 +70,13 @@ def build_kernel(src, out, root, *, hardware=False):
             'CROSS_COMPILE=mipsel-linux-gnu-', '-j2']
     engine(make + [pin['defconfig']])
     engine([inside(src / 'scripts/config'), '--file', inside(kout / '.config'),
-            '--set-str', 'INITRAMFS_SOURCE', inside(out / 'rescue.cpio')])
+            '--set-str', 'INITRAMFS_SOURCE', inside(out / 'rescue.cpio'),
+            '--enable', 'INITRAMFS_COMPRESSION_NONE',
+            '--disable', 'INITRAMFS_COMPRESSION_GZIP',
+            '--enable', 'SQUASHFS_LZO',
+            '--enable', 'SQUASHFS_ZSTD',
+            '--enable', 'SQUASHFS_DECOMP_MULTI_PERCPU',
+            '--enable', 'WATCHDOG_HANDLE_BOOT_ENABLED'])
     engine(make + ['olddefconfig', 'uzImage.bin', 'modules', 'dtbs'])
     engine(make + ['modules_install', 'INSTALL_MOD_PATH=' + inside(root),
                    'INSTALL_MOD_STRIP=1', 'DEPMOD=true'])
