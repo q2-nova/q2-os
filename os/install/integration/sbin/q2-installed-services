@@ -255,8 +255,13 @@ start_service() {
     n=0
     while [ ! -e "$RUN/service.started" ]; do
         kill -0 "$launched" 2>/dev/null || fail 'player service startup failed; see RAM log'
-        [ "$n" -lt 15 ] || fail 'player service did not become ready'
-        sleep 1; n=$((n+1))
+        [ "$n" -lt 300 ] || fail 'player service did not become ready'
+        if sleep 0.05 2>/dev/null; then
+            n=$((n+1))
+        else
+            sleep 1
+            n=$((n+20))
+        fi
     done
 }
 main() {

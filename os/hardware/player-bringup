@@ -51,6 +51,14 @@ load() {
     # repeatedly copying the same boot log between ordered module loads.
     bootmark "module-$1-complete"
 }
+load_group() {
+    group=$1; shift
+    bootmark "module-$group-begin"
+    echo "Loading $*"
+    echo "Loading $*" >> "$log"
+    modprobe -a "$@" >> "$log" 2>&1 || fail "Modules failed: $* (see $log)"
+    bootmark "module-$group-complete"
+}
 clicker_module() {
     # Unqualified DMA is opt-in through the explicit candidate DT. Shipping the
     # optional module/config must not replace the active legacy beeper.
@@ -90,9 +98,7 @@ else
     [ ! -d /sys/module/snd_soc_cs43130 ] ||
         fail 'Codec module already loaded without the audio-ready marker; use a fresh RAM boot.'
     # Shared power and I2C dependencies precede both independent chains.
-    for driver in i2c-gpio axp20x-i2c axp20x_usb_power axp20x_battery axp20x-regulator i2c-jz4780; do
-        load "$driver"
-    done
+    load_group pmic_i2c i2c-gpio axp20x-i2c axp20x_usb_power axp20x_battery axp20x-regulator i2c-jz4780
     # Take ownership of optional panel reset as soon as its bus is present.
     # Panel failure leaves the physical button and wheel paths usable.
     if [ -d /sys/firmware/devicetree/base/i2c@10053000/touchscreen@15 ]; then
@@ -109,9 +115,7 @@ if [ "$scope" = all ]; then
     clicker_driver=$(clicker_module /sys/firmware/devicetree/base/clicker/compatible)
     # Only panel dependencies precede the splash. Audio, wheel, gauge, RTC and
     # clicker follow immediately after the splash lights the screen.
-    for driver in pwm-ingenic-x2000 pwm_bl panel-shanling-q2 ingenic-x2000-dsi ingenic-x2000-dpu; do
-        load "$driver"
-    done
+    load_group display pwm-ingenic-x2000 pwm_bl panel-shanling-q2 ingenic-x2000-dsi ingenic-x2000-dpu
     [ -c /dev/dri/card0 ] || fail 'Display DRM device is absent.'
     # Draw before the audio fork/join, state, network or player startup. Failure
     # is nonfatal: preserve normal display admission and record no success marker.
@@ -130,9 +134,7 @@ if [ "$scope" = all ]; then
         (trap - EXIT HUP INT TERM; audio_bringup) &
         audio_pid=$!
     fi
-    for driver in shanling-q2-wheel cw2015_battery rtc-jz4740 "$clicker_driver"; do
-        load "$driver"
-    done
+    load_group peripherals shanling-q2-wheel cw2015_battery rtc-jz4740 "$clicker_driver"
     [ -d /sys/class/backlight/backlight ] || fail 'Display backlight device is absent.'
     [ -d /sys/class/power_supply/cw2015-battery ] || fail 'Battery gauge device is absent.'
     [ -d /sys/class/rtc/rtc0 ] || fail 'RTC device is absent.'

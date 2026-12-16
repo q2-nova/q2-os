@@ -14,6 +14,15 @@ HW = ROOT / 'os/hardware'
 SUPPORT_DIRS = ('bin', 'sbin', 'lib', 'usr/lib', 'usr/sbin', 'dev', 'proc', 'sys',
                 'run', 'tmp', 'root', 'etc', 'mnt/mmc', 'mnt/userdata',
                 'state', 'newroot')
+RESCUE_APPLETS = (
+    '[', 'ash', 'awk', 'basename', 'cat', 'chmod', 'chown', 'cp', 'cut', 'date',
+    'dd', 'dirname', 'dmesg', 'echo', 'env', 'expr', 'false', 'find', 'grep',
+    'gzip', 'head', 'hostname', 'id', 'ifconfig', 'ip', 'kill', 'ln', 'ls',
+    'mkdir', 'mknod', 'mount', 'mv', 'poweroff', 'printf', 'ps', 'readlink',
+    'reboot', 'rm', 'route', 'sed', 'seq', 'setsid', 'sleep', 'sort', 'stat',
+    'switch_root', 'sync', 'tail', 'tar', 'tee', 'test', 'touch', 'tr', 'true',
+    'udhcpc', 'umount', 'uname', 'uniq', 'wc', 'xargs', 'zcat',
+)
 
 
 def inside(path):
@@ -45,6 +54,10 @@ def prepare_rescue(target, rescue, output, ssh, *, regdb=None):
     for name in ('passwd', 'shadow', 'group', 'nsswitch.conf', 'hosts'):
         copy(target / 'etc' / name, rescue / 'etc' / name, 0o600 if name == 'shadow' else 0o644)
     (rescue / 'bin/sh').symlink_to('busybox')
+    for applet in RESCUE_APPLETS:
+        link = rescue / 'bin' / applet
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to('busybox')
     copy(HERE / 'bootstrap', rescue / 'init', 0o755)
     copy(HW / 'usb', rescue / 'sbin/q2-diagnostic-usb', 0o755)
     ssh.stage(rescue)
@@ -73,9 +86,28 @@ def build_kernel(src, out, root, *, hardware=False):
             '--set-str', 'INITRAMFS_SOURCE', inside(out / 'rescue.cpio'),
             '--enable', 'INITRAMFS_COMPRESSION_NONE',
             '--disable', 'INITRAMFS_COMPRESSION_GZIP',
+            '--enable', 'KERNEL_XZ',
+            '--disable', 'CC_OPTIMIZE_FOR_SIZE',
+            '--enable', 'CC_OPTIMIZE_FOR_PERFORMANCE',
+            '--set-val', 'SERIAL_8250_NR_UARTS', '4',
+            '--disable', 'MQ_IOSCHED_KYBER',
+            '--disable', 'IOSCHED_BFQ',
+            '--disable', 'RCU_TRACE',
+            '--disable', 'XZ_DEC_X86',
+            '--disable', 'XZ_DEC_POWERPC',
+            '--disable', 'XZ_DEC_ARM',
+            '--disable', 'XZ_DEC_ARMTHUMB',
+            '--disable', 'XZ_DEC_ARM64',
+            '--disable', 'XZ_DEC_SPARC',
+            '--disable', 'XZ_DEC_RISCV',
+            '--enable', 'MTD_UBI_FASTMAP',
             '--enable', 'SQUASHFS_LZO',
             '--enable', 'SQUASHFS_ZSTD',
-            '--enable', 'SQUASHFS_DECOMP_MULTI_PERCPU',
+            '--disable', 'SQUASHFS_FILE_CACHE',
+            '--enable', 'SQUASHFS_FILE_DIRECT',
+            '--enable', 'SQUASHFS_4K_DEVBLK_SIZE',
+            '--disable', 'SQUASHFS_COMPILE_DECOMP_SINGLE',
+            '--enable', 'SQUASHFS_COMPILE_DECOMP_MULTI_PERCPU',
             '--enable', 'WATCHDOG_HANDLE_BOOT_ENABLED'])
     engine(make + ['olddefconfig', 'uzImage.bin', 'modules', 'dtbs'])
     engine(make + ['modules_install', 'INSTALL_MOD_PATH=' + inside(root),
@@ -95,7 +127,10 @@ def build_kernel(src, out, root, *, hardware=False):
     copy(kout / 'arch/mips/boot/uzImage.bin', out / 'xImage')
     copy(kout / 'arch/mips/boot/dts/ingenic/shanling-q2.dtb', out / 'shanling-q2.dtb')
     config = (kout / '.config').read_text()
-    for option in ('MTD_BLOCK_SKIPBAD', 'MTD_UBI', 'UBIFS_FS', 'SQUASHFS', 'USB_CONFIGFS_RNDIS', 'SMP'):
+    for option in ('MTD_BLOCK_SKIPBAD', 'MTD_UBI', 'MTD_UBI_FASTMAP', 'UBIFS_FS',
+                   'SQUASHFS', 'SQUASHFS_ZSTD', 'SQUASHFS_DECOMP_MULTI_PERCPU',
+                   'SQUASHFS_FILE_DIRECT', 'SQUASHFS_4K_DEVBLK_SIZE',
+                   'KERNEL_XZ', 'USB_CONFIGFS_RNDIS', 'SMP'):
         if f'CONFIG_{option}=y' not in config:
             raise ValueError('missing required built-in: ' + option)
     for option in ('MTD_PARTITIONED_MASTER', 'MTD_CMDLINE_PARTS', 'MTD_BLOCK'):

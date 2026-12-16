@@ -9,7 +9,7 @@ bootmark() {
     printf '%s %s\n' "$uptime" "$1" >> "$file" 2>/dev/null || :
 }
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-/bin/busybox --install -s /bin
+[ -x /bin/mount ] || /bin/busybox --install -s /bin
 mount -t devtmpfs none /dev
 mount -t proc none /proc
 mount -t sysfs none /sys
@@ -32,6 +32,7 @@ for entry in /sys/class/mtd/mtd[0-9]*; do
     root_device=/dev/mtdskip${entry##*mtd}
 done
 bootmark bootstrap-root-mount-begin
+[ ! -w /sys/module/mtdblock_skipbad/parameters/multi ] || echo 1 > /sys/module/mtdblock_skipbad/parameters/multi 2>/dev/null || :
 if [ -b "$root_device" ] && mount -t squashfs -o ro "$root_device" /newroot &&
    [ -x /newroot/sbin/q2-installed-init ]; then
     bootmark bootstrap-root-mounted

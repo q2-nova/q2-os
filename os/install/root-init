@@ -81,16 +81,14 @@ player_read_ahead() {
 (
     if [ -n "$peripherals_pid" ]; then
         i=0
-        while [ "$i" -lt 30 ] && [ ! -e /run/q2/init-splash-attempted ] &&
+        while [ "$i" -lt 300 ] && [ ! -e /run/q2/init-splash-attempted ] &&
             kill -0 "$peripherals_pid" 2>/dev/null; do
             sleep 0.1 2>/dev/null || break
             i=$((i + 1))
         done
     fi
     player_read_ahead /usr/lib/libasound.so.2.0.0 /usr/lib/libq2platform.so \
-        /usr/share/alsa/alsa.conf /usr/share/fonts/dejavu/DejaVuSans.ttf \
-        /usr/share/q2nd/fonts/*.ttf \
-        /usr/share/fonts/noto-emoji/NotoEmoji-Regular.ttf
+        /usr/share/alsa/alsa.conf /usr/share/q2nd/fonts/*.ttf
 ) > /dev/null 2>&1 &
 bootmark state-begin
 /sbin/q2-state > /run/log/state 2>&1 || echo 'Internal state unavailable; diagnostics retained.'
@@ -141,9 +139,11 @@ bootmark clock-floor-returned
 bootmark clock-trust-begin
 /etc/init.d/S25q2-clock-trust start
 bootmark clock-trust-returned
-bootmark clock-network-begin
-[ ! -x /etc/init.d/S26q2-network-clock ] || /etc/init.d/S26q2-network-clock start
-bootmark clock-network-returned
+(
+    bootmark clock-network-begin
+    [ ! -x /etc/init.d/S26q2-network-clock ] || /etc/init.d/S26q2-network-clock start
+    bootmark clock-network-returned
+) > /dev/null 2>&1 &
 bootmark clock-services-complete
 if [ "$peripherals_ready" = 1 ] && [ "$telemetry_ready" = 1 ]; then
     if [ -x /sbin/q2-installed-services ]; then
