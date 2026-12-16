@@ -1,7 +1,7 @@
 {
   "qemu": {
-    "url": "https://github.com/q2-nova/q2-toolchain/releases/download/qemu-v0.1.0-rc.1/qemu-linux-x86_64.tar.gz",
-    "sha256": "61a609791d95036de1a0139f1ca479ffe4b16daf128f76d806529b310ac36ec8"
+    "url": "https://github.com/q2-nova/q2-toolchain/releases/download/qemu-v0.1.0-rc.2/qemu-linux-x86_64.tar.gz",
+    "sha256": "a6e1ec91c8f39e5b4ac67bd99563655ff0144d1e5c0ba88e99eede09fa052319"
   },
   "rescue": {
     "url": "https://github.com/q2-nova/q2-os/releases/download/v0.1.0-rc.3/rescue.cpio",
