@@ -90,6 +90,35 @@ def install_x2000_c(result_dir, root, toolchain_repo):
     return x2000_c.install(result_dir, root, toolchain_identity(toolchain_repo))
 
 
+def install_network_time(directory, root):
+    receipt_path = directory / 'artifact.json'
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise ValueError('network-time build requires a regular artifact.json')
+    record = json.loads(receipt_path.read_text())
+    if (record.get('builder_sha256') != sha(ROOT / 'os/network-time/build.py')
+            or record.get('nts_enabled') is not False
+            or record.get('profile') != 'basic NTP, explicitly unauthenticated'):
+        raise ValueError('network-time build differs from the supported basic-NTP recipe')
+    binaries = {}
+    for name in ('chronyd', 'chronyc'):
+        binary = directory / 'bin' / name
+        if binary.is_symlink() or not binary.is_file():
+            raise ValueError(f'missing network-time binary: {name}')
+        binaries[name] = {'bytes': binary.stat().st_size, 'sha256': sha(binary)}
+    overlay = directory / 'overlay'
+    if overlay.is_symlink() or not overlay.is_dir():
+        raise ValueError('network-time build requires a regular overlay directory')
+    overlay_hashes = {
+        str(f.relative_to(overlay)): sha(f)
+        for f in sorted(overlay.rglob('*')) if f.is_file()
+    }
+    if record.get('binaries') != binaries or record.get('overlay_sha256') != overlay_hashes:
+        raise ValueError('network-time files differ from their build receipt')
+    shutil.copytree(overlay, root, dirs_exist_ok=True, symlinks=True)
+    copy(ROOT / 'LICENSES/GPL-2.0.txt', root / 'usr/share/licenses/chrony/COPYING', 0o644)
+    return {'chrony_version': record['chrony_version'], 'profile': record['profile'], 'binaries': binaries}
+
+
 # The image ships exactly one Tailscale daemon: tailscale-rs by default, the Go
 # tailscaled as a build option (os/install/README.md).
 TAILSCALE_DAEMONS = ('rs', 'go')
@@ -124,6 +153,7 @@ def main():
     p.add_argument('--player-source', type=Path, required=True, help='clean player checkout matching the paired artifact receipt')
     p.add_argument('--platform-library', type=Path, help='defaults to the Buildroot target libq2platform.so')
     p.add_argument('--wifi-tools', type=Path, help='required for installed hardware Wi-Fi, omitted in QEMU fixture')
+    p.add_argument('--network-time', type=Path, help='optional basic-NTP chrony build output from os/network-time/build.py')
     p.add_argument('--qemu-fixture', action='store_true', help='local QEMU package with no hardware Wi-Fi or Bluetooth payload, '
                    'keyless unless --authorized-key')
     p.add_argument('--tailscale', choices=TAILSCALE_DAEMONS, default='rs',
@@ -153,7 +183,7 @@ def main():
         ssh = InstalledSsh(a.authorized_key, a.host_key, a.buildroot_target, a.qemu_user)
     except ValueError as error:
         p.error(str(error))
-    if a.qemu_fixture and (a.wifi_tools or a.bluetooth_firmware or a.integration_overlay):
+    if a.qemu_fixture and (a.wifi_tools or a.network_time or a.bluetooth_firmware or a.integration_overlay):
         p.error('--qemu-fixture uses the maintained local service overlay, with no hardware radio payload or emulator shell')
     stock_base = a.kernel_base is not None and not a.qemu_fixture
     if stock_base and (a.kernel_platform_assets is None or a.authorized_key):
@@ -238,6 +268,7 @@ def main():
     overlay = HERE / 'integration' if a.qemu_fixture else a.integration_overlay
     if overlay:
         shutil.copytree(overlay, root, dirs_exist_ok=True, symlinks=True)
+    network_time = install_network_time(a.network_time.resolve(strict=True), root) if a.network_time else None
     if tsrsd is not None:
         tsrs_artifact.install(tsrs_binary, root)
         notices['tsrsd'] = tsrs_notices
@@ -343,6 +374,7 @@ def main():
                 'prepared_source': source_record,
                 'timezone_data': timezone_data,
                 'bluetooth_firmware': bluetooth,
+                'network_time': network_time,
                 'runtime_resources': runtime_resource_hashes,
                 'third_party_notices': notice_hashes,
                 'usb_runtime': usb_runtime,

@@ -249,7 +249,7 @@ fails, fix the dependency or supply the exact local ZIP and retry the same
 output path. An online retry replaces a corrupt cache only after verification.
 
 The preparation also builds the selected production Linux, the RTL8733BS
-Wi-Fi driver, and WPA2/WPA3-profile tools from pinned public sources. Keep the kit and receipt together. The QEMU
+Wi-Fi driver, basic-NTP chrony tools, and WPA2/WPA3-profile tools from pinned public sources. Keep the kit and receipt together. The QEMU
 kernel release has the in-tree modules, so the stock preparation builds one
 matching kernel tree with the external driver. Subsequent paired player
 updates can compose against the same kit and SDK:

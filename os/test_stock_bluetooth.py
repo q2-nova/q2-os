@@ -42,6 +42,7 @@ class StockBluetoothTest(unittest.TestCase):
         manifest = out / 'kernel/kernel-base.json'
         manifest.write_text('{}')
         record = {'profile': 'keyless-stock-wifi', 'platform': platform, 'wifi': 'generated',
+                  'network_time': 'generated',
                   'kernel_manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
                   'bluetooth_firmware': stock.bluetooth_inputs(out / 'bluetooth')}
         (out / stock.STOCK_MANIFEST).write_text(json.dumps(record))
@@ -56,6 +57,7 @@ class StockBluetoothTest(unittest.TestCase):
         opts = SimpleNamespace(stock_inputs=self.kit, player_source=self.root, tsrs_source=self.root,
                                tsrsd=self.root, app=self.root / 'q2nd', qemu_user=None, release_tag='V0.01')
         with patch.object(stock, 'wifi_inputs', return_value='generated'), \
+                patch.object(stock, 'network_time_inputs', return_value='generated'), \
                 patch.object(stock, 'verify_base'), patch.object(stock, 'restore', return_value=self.root), \
                 patch.object(stock, 'WORK', self.root), patch.object(stock, 'run') as run:
             stock.compose(opts, self.assets, self.root / 'image', self.platform)
@@ -65,6 +67,7 @@ class StockBluetoothTest(unittest.TestCase):
         self.prepare().assert_called_once()
         command = self.compose()
         self.assertEqual(command[command.index('--bluetooth-firmware') + 1], self.kit / 'bluetooth')
+        self.assertEqual(command[command.index('--network-time') + 1], self.kit / 'network-time')
         (self.kit / 'bluetooth/rtl8733bs_fw').write_bytes(b'wrong')
         with self.assertRaises(stock.fetch_firmware.FetchError):
             self.compose()

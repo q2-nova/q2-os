@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import fetch_firmware
 
 SUPPLICANT = ('wpa_supplicant', 'wpa_cli')
+TIME_BINARIES = ('chronyd', 'chronyc')
 STOCK_WIFI_PROFILE = 'WPA2/WPA3 SAE with PMF, static OpenSSL EC'
 STOCK_MANIFEST = 'stock-inputs.json'
 STOCK_OVERLAY = ROOT / 'os/install/integration'
@@ -41,6 +42,30 @@ def wifi_inputs(directory):
     if expected.get('binaries') != binaries or expected.get('profile') != STOCK_WIFI_PROFILE:
         raise ValueError('Wi-Fi supplicant differs from the supported WPA2/WPA3 profile receipt')
     return {'supplicant_receipt_sha256': sha(receipt)}
+
+
+def network_time_inputs(directory):
+    receipt = sdk_release.regular(directory, 'artifact.json')
+    expected = sdk_release.read_json(receipt)
+    if expected.get('builder_sha256') != sha(ROOT / 'os/network-time/build.py'):
+        raise ValueError('network time tools require the current public build recipe')
+    if expected.get('nts_enabled') is not False or expected.get('profile') != 'basic NTP, explicitly unauthenticated':
+        raise ValueError('network time tools differ from the supported basic-NTP profile receipt')
+    binaries = {
+        name: {'bytes': sdk_release.regular(directory / 'bin', name).stat().st_size,
+               'sha256': sha(sdk_release.regular(directory / 'bin', name))}
+        for name in TIME_BINARIES
+    }
+    overlay = directory / 'overlay'
+    if overlay.is_symlink() or not overlay.is_dir():
+        raise ValueError('network time overlay must be a regular directory')
+    overlay_hashes = {
+        str(f.relative_to(overlay)): sha(f)
+        for f in sorted(overlay.rglob('*')) if f.is_file()
+    }
+    if expected.get('binaries') != binaries or expected.get('overlay_sha256') != overlay_hashes:
+        raise ValueError('network time binaries or overlay differ from their build receipt')
+    return {'network_time_receipt_sha256': sha(receipt)}
 
 
 def restore(assets, working):
@@ -78,8 +103,12 @@ def prepare_radio_kernel(assets, output, platform):
         wifi = output / 'wifi'
         run([sys.executable, ROOT / 'os/hardware/build-wifi-tools.py',
              '--wpa3', '--buildroot-output', working, '--output', wifi])
+        network_time = output / 'network-time'
+        run([sys.executable, ROOT / 'os/network-time/build.py',
+             '--buildroot-output', working, '--output', network_time])
     kernel = produce(assets, assets, output / 'kernel', stock_wifi=True)
     record = {'profile': 'keyless-stock-wifi', 'platform': platform, 'wifi': wifi_inputs(wifi),
+              'network_time': network_time_inputs(network_time),
               'kernel_manifest_sha256': sha(output / 'kernel/kernel-base.json'),
               'kernel_release': kernel['kernel_release'], 'hardware_qualified': False,
               'bluetooth_firmware': bluetooth_inputs(output / 'bluetooth')}
@@ -93,6 +122,7 @@ def compose(args, assets, output, platform):
     record = sdk_release.read_json(sdk_release.regular(stock, STOCK_MANIFEST))
     if (record.get('profile') != 'keyless-stock-wifi' or record.get('platform') != platform
             or record.get('wifi') != wifi_inputs(stock / 'wifi')
+            or record.get('network_time') != network_time_inputs(stock / 'network-time')
             or record.get('kernel_manifest_sha256') != sha(stock / 'kernel/kernel-base.json')):
         raise ValueError('stock radio/kernel kit does not match the selected OS release')
     bluetooth = stock / 'bluetooth'
@@ -103,7 +133,8 @@ def compose(args, assets, output, platform):
         target = restore(assets, Path(directory) / 'platform')
         run([sys.executable, ROOT / 'os/install/build.py', '--kernel-base', stock / 'kernel',
              '--kernel-platform-assets', assets, '--buildroot-target', target,
-             '--wifi-tools', stock / 'wifi', '--integration-overlay', STOCK_OVERLAY,
+             '--wifi-tools', stock / 'wifi', '--network-time', stock / 'network-time',
+             '--integration-overlay', STOCK_OVERLAY,
              '--player-source', args.player_source.resolve(), '--app', args.app.resolve(),
              '--tsrs-source', args.tsrs_source.resolve(), '--tsrsd', args.tsrsd.resolve(),
              '--release-tag', args.release_tag, '--output', output,

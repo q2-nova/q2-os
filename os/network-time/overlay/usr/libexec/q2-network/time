@@ -85,7 +85,7 @@ watch() {
     while kill -0 "$daemon" 2>/dev/null; do
         if ! has_default_route; then
             delay=120
-        elif "$CHRONYC" -h "$RUN/chronyd.sock" waitsync 1 >/dev/null 2>&1; then
+        elif "$CHRONYC" -h "$RUN/chronyd.sock" waitsync 12 0 0 0.25 >/dev/null 2>&1; then
             record_sync
             # Synchronised and the RTC written: nothing is left to poll. Wait
             # on the daemon itself instead of a chronyc and a sleep a minute.
