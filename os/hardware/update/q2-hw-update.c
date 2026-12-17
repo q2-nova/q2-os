@@ -3,7 +3,9 @@
  * No shell evaluation of filenames, manifests or archive contents.
  */
 #define _GNU_SOURCE
+#ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64
+#endif
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>

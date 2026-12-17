@@ -35,7 +35,8 @@ CONFIG_BACKEND=file
 CONFIG_TLS=internal
 CONFIG_INTERNAL_LIBTOMMATH=y
 CONFIG_INTERNAL_LIBTOMMATH_FAST=y
-CFLAGS += -Os -I/wifi/sysroot/usr/include/libnl3
+CFLAGS += -Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi -I/wifi/sysroot/usr/include/libnl3
+LDFLAGS += -Wl,-z,noexecstack
 LIBS += -L/wifi/sysroot/usr/lib -lm
 '''
     if wpa3:
@@ -80,13 +81,14 @@ def main():
             '-v', f'{out}:/wifi', '-v', f'{a.buildroot_output.resolve()}:/br:ro', '-w', '/wifi/' + cwd,
             'q2-os-build', *args], check=True)
     engine('libnl-3.12.0', ['sh', '-ec', '''export PATH=/br/host/bin:$PATH
-CC=mipsel-buildroot-linux-gnu-gcc ./configure --host=mipsel-buildroot-linux-gnu --prefix=/usr --disable-cli --disable-pthreads --disable-shared --enable-static
+CC=mipsel-buildroot-linux-gnu-gcc CFLAGS="-Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi" LDFLAGS="-Wl,-z,noexecstack" ./configure --host=mipsel-buildroot-linux-gnu --prefix=/usr --disable-cli --disable-pthreads --disable-shared --enable-static
 make -j4
 make DESTDIR=/wifi/sysroot install'''])
     if a.wpa3:
         engine('openssl-3.6.5', ['sh', '-ec', '''export PATH=/br/host/bin:$PATH
 ./Configure linux-generic32 --cross-compile-prefix=mipsel-buildroot-linux-gnu- --prefix=/usr --libdir=lib \
- no-asm no-shared no-tests no-apps no-module no-engine no-dso no-legacy -Os -DOPENSSL_SMALL_FOOTPRINT -DBROKEN_CLANG_ATOMICS
+ no-asm no-shared no-tests no-apps no-module no-engine no-dso no-legacy -Os -DOPENSSL_SMALL_FOOTPRINT -DBROKEN_CLANG_ATOMICS \
+ -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi
 make -j4 build_libs
 make DESTDIR=/wifi/sysroot install_dev'''])
     wpa = out / 'wpa_supplicant-2.12/wpa_supplicant'

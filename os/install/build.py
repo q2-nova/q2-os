@@ -255,6 +255,26 @@ def main():
             bluetooth, bluetooth_source = stock_bluetooth_firmware(a.bluetooth_firmware, root)
         else:
             bluetooth = bluetooth_firmware(a.bluetooth_firmware, root)
+    compiler = inside(br / 'host/bin/mipsel-buildroot-linux-gnu-gcc')
+    strip = inside(br / 'host/bin/mipsel-buildroot-linux-gnu-strip')
+    cflags = ['-Os', '-D_LARGEFILE_SOURCE', '-D_LARGEFILE64_SOURCE', '-D_FILE_OFFSET_BITS=64',
+              '-D_TIME_BITS=64', '-D_FORTIFY_SOURCE=1', '-Wall', '-Wextra', '-Werror',
+              '-ffile-prefix-map=/work=/q2-os', '-Wl,-z,noexecstack']
+    usb_status = root / 'usr/sbin/q2-usb-status'
+    engine([compiler, *cflags,
+            inside(ROOT / 'os/platform/usb-status.c'), '-o', inside(usb_status),
+            '-L' + inside(root / 'usr/lib'), '-lq2platform'], 'q2-os-build')
+    engine([strip, inside(usb_status)], 'q2-os-build')
+    for source, dest in [
+        (ROOT / 'os/platform/usb-auto-events.c', root / 'usr/sbin/q2-usb-auto-events'),
+        (HERE / 'ubi-attach.c', root / 'sbin/q2-ubi-attach'),
+        (HW / 'update/q2-hw-update.c', root / 'sbin/q2-hw-update'),
+        (HW / 'init-splash.c', root / 'sbin/q2-init-splash'),
+        (ROOT / 'os/probes/player-supervisor.c', root / 'usr/sbin/q2-player-supervisor'),
+        (ROOT / 'os/probes/memory-guard.c', root / 'usr/sbin/q2-memory-guard'),
+    ]:
+        engine([compiler, *cflags, inside(source), '-o', inside(dest)], 'q2-os-build')
+        engine([strip, inside(dest)], 'q2-os-build')
     x2000_record = install_x2000_c(a.x2000_c, root, a.toolchain_repo) if a.x2000_c else None
     runtime_resource_hashes = runtime_resources.validate(root, app_source)
     packaging = {'packaging_profile': 'development', 'transform': 'none'}
@@ -264,19 +284,6 @@ def main():
         packaging = (production_packaging(root, out, tailscale, a.strip_tool) if tailscale is not None
                      else {'packaging_profile': 'production', 'transform': 'none: no Go pair; tsrsd stripped by its build'})
     timezone_data = validate_timezone_data(root)
-    compiler = inside(br / 'host/bin/mipsel-buildroot-linux-gnu-gcc')
-    engine([compiler, '-Os', '-Wall', '-Wextra', '-Werror',
-            inside(ROOT / 'os/platform/usb-status.c'), '-o', inside(root / 'usr/sbin/q2-usb-status'),
-            '-L' + inside(root / 'usr/lib'), '-lq2platform'], 'q2-os-build')
-    for source, dest in [
-        (ROOT / 'os/platform/usb-auto-events.c', root / 'usr/sbin/q2-usb-auto-events'),
-        (HERE / 'ubi-attach.c', root / 'sbin/q2-ubi-attach'),
-        (HW / 'update/q2-hw-update.c', root / 'sbin/q2-hw-update'),
-        (HW / 'init-splash.c', root / 'sbin/q2-init-splash'),
-        (ROOT / 'os/probes/player-supervisor.c', root / 'usr/sbin/q2-player-supervisor'),
-        (ROOT / 'os/probes/memory-guard.c', root / 'usr/sbin/q2-memory-guard'),
-    ]:
-        engine([compiler, '-Os', '-Wall', '-Wextra', '-Werror', inside(source), '-o', inside(dest)], 'q2-os-build')
     epoch = LOCK['source_date_epoch']
     os_commit = source_commit()
     if a.kernel_base is None:
@@ -320,7 +327,7 @@ def main():
         root, release_tag=a.release_tag, qemu_fixture=a.qemu_fixture,
         kernel_source_commit=source_record['commit'], app_source_commit=app_commit, app_sha256=app_sha,
         portal_helper=portal, portal_phone_radio=portal_radio))
-    engine(['mksquashfs', inside(root), inside(out / 'rootfs.squashfs'), '-noappend', '-all-root', *root_compression.args(root_comp), '-no-xattrs', '-mkfs-time', str(epoch)], 'q2-os-build')
+    engine(['mksquashfs', inside(root), inside(out / 'rootfs.squashfs'), '-noappend', '-all-root', *root_compression.args(root_comp), '-no-xattrs', '-mkfs-time', str(epoch), '-all-time', str(epoch)], 'q2-os-build')
     squashfs((out / 'rootfs.squashfs').read_bytes())
     compression = root_compression.verify(out / 'rootfs.squashfs', root_comp)
     manifest = {'os_source_commit': os_commit, 'profile': 'split-installed-candidate', 'hardware_qualified': False, 'emulator_shell': False,

@@ -163,8 +163,8 @@ if [ "$peripherals_ready" = 1 ] && [ "$(cat /run/q2/state-status 2>/dev/null)" =
      on=$(/usr/sbin/i2cget -f -y 6 0x34 0x20 2>/dev/null) || on=unread
      off=$(/usr/sbin/i2cget -f -y 6 0x34 0x21 2>/dev/null) || off=unread
      h=/state/power-history
-     { tail -n 63 "$h" 2>/dev/null; echo "boot up=$(cut -d' ' -f1 /proc/uptime) rtc=$(date +%s) on=$on off=$off"; } > "$h.new" &&
-         mv "$h.new" "$h") > /dev/null 2>&1 &
+     { tail -n 63 "$h" 2>/dev/null; echo "boot up=$(cut -d' ' -f1 /proc/uptime) rtc=$(date +%s) on=$on off=$off"; } > "$h.$$.new" &&
+         mv "$h.$$.new" "$h" || rm -f "$h.$$.new") > /dev/null 2>&1 &
 fi
 # Take one bounded snapshot before USB automation can release the card.
 if [ -x /sbin/q2-card-ssh ] &&

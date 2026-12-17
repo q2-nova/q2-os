@@ -113,7 +113,7 @@ jobs:
           legal=build/os/out/legal-info
           test -s "$legal/manifest.csv"
           test -s "$legal/host-manifest.csv"
-          git -C build/os/buildroot-2026.08.1 archive --format=tar.gz --prefix=buildroot/ HEAD > "$legal/buildroot-source.tar.gz"
+          git -C "build/os/buildroot-$(jq -er '.buildroot.version' os/sources.json)" archive --format=tar.gz --prefix=buildroot/ HEAD > "$legal/buildroot-source.tar.gz"
           git archive --format=tar.gz --prefix=q2-os/ HEAD > "$legal/q2-os-source.tar.gz"
           linux=$(jq -er '.linux.commit' build/qualified-kernel/kernel-base.json)
           test "$linux" = "$(jq -er '.linux_production.commit' os/sources.json)"

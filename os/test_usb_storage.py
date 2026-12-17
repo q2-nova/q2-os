@@ -590,4 +590,26 @@ step
         self.assertIn('card still has an open descriptor',output)
         self.not_exported()
 
+    def test_block_alias_detection_uses_ls_without_stat_and_non_ejected_stop_records_error(self):
+        self.command('start')
+        output=self.command('stop',False)
+        self.assertIn('not ejected',output)
+        self.assertEqual((self.root/'run/q2/usb-storage/error').read_text(),'eject-required\n')
+        self.eject();self.command('stop')
+        self.assertFalse((self.root/'run/q2/usb-storage').exists())
+        # Verify block_dev_number parses both spaced and compact major:minor without stat on PATH.
+        bin_dir=self.root/'no-stat-bin';bin_dir.mkdir()
+        (bin_dir/'stat').write_text('#!/bin/sh\nexit 127\n');(bin_dir/'stat').chmod(0o755)
+        for sample in ('brw-rw---- 1 0 6 179,   0 Jan  1 00:00 /dev/mmcblk0',
+                       'brw-rw---- 1 0 6 179,0 Jan  1 00:00 /dev/mmcblk0'):
+            with self.subTest(sample=sample):
+                script=f'''Q2_STORAGE_SOURCE_ONLY=1
+. "{HELPER}"
+PATH="{bin_dir}:$PATH"
+ls() {{ printf '%s\\n' "{sample}"; }}
+test "$(block_dev_number /dev/ignored)" = 179:0
+'''
+                r=subprocess.run(['sh','-c',script],capture_output=True,text=True,timeout=5)
+                self.assertEqual(r.returncode,0,r.stderr)
+
 if __name__=='__main__':unittest.main()

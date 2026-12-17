@@ -43,6 +43,7 @@
  * files open, so a sample is a few system calls on locked memory. */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
@@ -150,9 +151,19 @@ static int each_named(const char *name, int kill_it)
 static char text[16384];
 static int load(int fd)
 {
-    ssize_t size = pread(fd, text, sizeof(text) - 1, 0);
-    if (size <= 0) return 0;
-    text[size] = 0;
+    if (lseek(fd, 0, SEEK_SET) < 0 && errno != ESPIPE) return 0;
+    size_t total = 0;
+    while (total < sizeof(text) - 1) {
+        ssize_t size = read(fd, text + total, sizeof(text) - 1 - total);
+        if (size < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (size == 0) break;
+        total += (size_t)size;
+    }
+    if (total == 0) return 0;
+    text[total] = 0;
     return 1;
 }
 static long sample(int fd, const char *key)
@@ -188,6 +199,7 @@ int main(void)
            locked, realtime, exempt, AVAILABLE_KB, MAJOR_FAULTS, SECONDS);
     fflush(stdout);
     struct guard g = {0};
+    unsigned read_errors = 0;
     long previous = faults_now(vmstat);
     each_named("tailscaled", 0);
     each_named("tsrsd", 0);
@@ -201,7 +213,12 @@ int main(void)
             each_named("tailscaled", 0);
             each_named("tsrsd", 0);
         }
-        if (available < 0 || faults < 0 || previous < 0) { previous = faults; continue; }
+        if (available < 0 || faults < 0 || previous < 0) {
+            if (++read_errors == 5) journal("proc read failed (avail=%ld faults=%ld)", available, faults);
+            previous = faults;
+            continue;
+        }
+        read_errors = 0;
         long delta = faults - previous; previous = faults;
         int action = guard_step(&g, available, delta, t.tv_sec * 1000LL + t.tv_nsec / 1000000);
         if (action == NOTHING) continue;
@@ -225,7 +242,8 @@ int main(void)
              * says the same of poweroff). The child syncs and asks the kernel,
              * which shuts the devices down; the guard goes on sampling, so
              * step 4 follows if the sync never returns. */
-            if (!fork()) {
+            pid_t pid = fork();
+            if (pid == 0) {
                 struct sched_param normal = {0};
                 sched_setscheduler(0, SCHED_OTHER, &normal);
                 FILE *hist = fopen("/state/power-history", "a");
@@ -240,7 +258,12 @@ int main(void)
                 reboot(RB_AUTOBOOT);
                 _exit(127);
             }
-        } else {
+            if (pid < 0) {
+                journal("fork for orderly reboot failed (errno=%d); escalating to SysRq s u b", errno);
+                action = g.step = FORCE_REBOOT;
+            }
+        }
+        if (action == FORCE_REBOOT && !hold) {
             journal("thrash persists and the reboot did not happen; step 4, SysRq s u b");
             if (write(sysrq, "s", 1) != 1) {}
             pause_seconds(2);

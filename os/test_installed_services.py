@@ -221,6 +221,7 @@ while True:time.sleep(.1)
         script.write_text('#!/bin/sh\n'+self.source('service')+'''
 PROC=/proc
 SELF=$FIXTURE/q2-installed-services
+SAFE_POWEROFF=${FIXTURE_SAFE_POWEROFF:-$FIXTURE/absent-safe-poweroff}
 media_setup() { export Q2ND_SD_READY=0; }
 main "$@"
 ''');script.chmod(0o755)
@@ -272,6 +273,24 @@ main "$@"
         self.assertNotEqual(result.returncode,0)
         self.assertEqual(self.events.read_text().count('player-start'),3)
         self.assertFalse((self.root/'run/launcher.lock').exists())
+
+    def test_three_crashes_release_launcher_before_safe_poweroff_stop_handshake(self):
+        script=self.service_script(fail=True)
+        poweroff=self.root/'safe-poweroff'
+        poweroff.write_text('''#!/bin/sh
+set -eu
+test ! -e "$FIXTURE/run/launcher.lock"
+test ! -e "$FIXTURE/run/launcher.pid"
+"$FIXTURE/q2-installed-services" stop
+echo safe-poweroff-ok >> "$FIXTURE/events"
+''')
+        poweroff.chmod(0o755)
+        result=subprocess.run([str(script),'run'],env=dict(self.env,FIXTURE_SAFE_POWEROFF=str(poweroff)),capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        events=self.events.read_text().splitlines()
+        self.assertEqual(events.count('player-start'),3)
+        self.assertEqual(events[-2:],['supervisor-stop','safe-poweroff-ok'])
+        self.assertIn('service-crash-poweroff', (self.root/'state/power-history').read_text())
 
     def test_early_cancel_hold_return_preserves_real_accounting_and_failed_boots(self):
         # Actual service stop/run/hold/resume gates plus production C counter

@@ -256,15 +256,30 @@ stop_player() {
     done
 }
 
+# BusyBox in the qualified image has no stat applet. Parse decimal major:minor
+# from `ls -Ln` so open block-device aliases match `/sys/class/block/*/dev`.
+block_dev_number() {
+    listing=$(LC_ALL=C ls -Ln "$1" 2>/dev/null) || return 1
+    printf '%s\n' "$listing" | awk '
+        /^b/ {
+            if ($5 ~ /^[0-9]+,[0-9]+$/) {
+                dev = $5; sub(/,/, ":", dev)
+            } else {
+                maj = $5; sub(/,$/, "", maj); dev = maj ":" $6
+            }
+            if (dev ~ /^[0-9]+:[0-9]+$/) { print dev; ok = 1; exit 0 }
+        }
+        END { exit ok ? 0 : 1 }
+    '
+}
+
 assert_detached() {
     # Detect direct partition mounts in every readable process mount namespace.
     devs=' '
-    hexdevs=' '
     for b in "$SYS/class/block/mmcblk0" "$SYS/class/block/"mmcblk0p*; do
         [ -e "$b/dev" ] || continue
         number=$(cat "$b/dev")
         devs="$devs$number "
-        hexdevs="$hexdevs$(printf '%x:%x' "${number%:*}" "${number#*:}") "
         for holder in "$b/holders/"*; do
             [ ! -e "$holder" ] || fail 'card has a block-layer holder'
         done
@@ -316,8 +331,16 @@ assert_detached() {
             case "$name" in "$STATE_MOUNT"/*|"$loop") fail 'card/state still has an open descriptor' ;; esac
         fi
         if [ -b "$fd" ]; then
-            number=$(stat -L -c '%t:%T' "$fd") || fail 'cannot identify open block device'
-            case "$hexdevs" in *" $number "*) fail 'card has an open block-device alias' ;; esac
+            if ! number=$(block_dev_number "$fd"); then
+                [ ! -L "$fd" ] && [ ! -e "$fd" ] && continue
+                inactive_process "${fd%/fd/*}" && continue
+                if ! number=$(block_dev_number "$fd"); then
+                    [ ! -L "$fd" ] && [ ! -e "$fd" ] && continue
+                    inactive_process "${fd%/fd/*}" && continue
+                    fail 'cannot identify open block device'
+                fi
+            fi
+            case "$devs" in *" $number "*) fail 'card has an open block-device alias' ;; esac
         fi
     done
 }
@@ -447,7 +470,7 @@ restore_mounts() {
         status_stop
         echo 'Card/state are local again. Restart the manual RAM player explicitly.'
     fi
-    rm -f "$SESSION/phase" "$SESSION/cid" "$SESSION/loop" "$SESSION/gadget" "$SESSION/udc" "$SESSION/player" "$SESSION/profile" "$SESSION/internal"
+    rm -f "$SESSION/phase" "$SESSION/error" "$SESSION/cid" "$SESSION/loop" "$SESSION/gadget" "$SESSION/udc" "$SESSION/player" "$SESSION/profile" "$SESSION/internal"
     rmdir "$SESSION"
 }
 
@@ -459,6 +482,7 @@ stop() {
         case "$backing" in ''|"$CARD") ;; *) fail 'owned LUN backing changed; refusing foreign media' ;; esac
         if [ -n "$backing" ] && ! confirmed_disconnect; then
             # Expected transient/refusal, not a failed return to latch forever.
+            printf 'eject-required\n' > "$SESSION/error"
             echo 'q2-usb-storage: host has not ejected and physical VBUS loss is not confirmed; local mounts remain disabled' >&2
             exit 75
         fi

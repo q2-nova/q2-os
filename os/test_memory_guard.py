@@ -132,6 +132,46 @@ class MemoryGuard(unittest.TestCase):
         # kernel without the pswpin line counts every major fault.
         self.assertEqual(run(self.exe, [])[2:], ['711', '4711'])
 
+    def test_load_reads_past_4k_page_boundary(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build/perf') as directory:
+            root = Path(directory)
+            src = root / 'io_test.c'
+            exe = root / 'io_test'
+            src.write_text('''#define main memory_guard_production_main
+#include "memory-guard.c"
+#undef main
+#include <sys/wait.h>
+int main(void) {
+    int p[2];
+    if (pipe(p) < 0) return 1;
+    pid_t pid = fork();
+    if (pid < 0) return 2;
+    if (pid == 0) {
+        close(p[0]);
+        char filler[4096];
+        memset(filler, 'a', sizeof(filler) - 1);
+        filler[sizeof(filler) - 1] = '\\n';
+        for (int i = 0; i < 2; i++) {
+            if (write(p[1], filler, sizeof(filler)) != sizeof(filler)) _exit(3);
+            usleep(10000);
+        }
+        const char *tail = "pgmajfault 5000\\npswpin 1200\\n";
+        if (write(p[1], tail, strlen(tail)) != (ssize_t)strlen(tail)) _exit(4);
+        close(p[1]);
+        _exit(0);
+    }
+    close(p[1]);
+    long f = faults_now(p[0]);
+    close(p[0]);
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0) return 5;
+    return f == 3800 ? 0 : 6;
+}
+''')
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT / 'os/probes'),
+                            str(src), '-o', str(exe)], check=True, capture_output=True)
+            self.assertEqual(subprocess.run([str(exe)], timeout=5).returncode, 0)
+
 
 def replay(blocks):
     with tempfile.TemporaryDirectory() as directory:

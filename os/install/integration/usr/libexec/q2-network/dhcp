@@ -67,6 +67,7 @@ configure_resolver() {
         ipv4 "$server" || continue
         printf 'nameserver %s\n' "$server" >> "$RESOLV.new" || return 1
     done
+    chmod 644 "$RESOLV.new" || return 1
     mv "$RESOLV.new" "$RESOLV"
 }
 main() {

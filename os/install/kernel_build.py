@@ -19,7 +19,7 @@ RESCUE_APPLETS = (
     'dd', 'dirname', 'dmesg', 'echo', 'env', 'expr', 'false', 'find', 'grep',
     'gzip', 'head', 'hostname', 'id', 'ifconfig', 'ip', 'kill', 'ln', 'ls',
     'md5sum', 'mkdir', 'mknod', 'mount', 'mv', 'poweroff', 'printf', 'ps', 'readlink',
-    'reboot', 'rm', 'route', 'sed', 'seq', 'setsid', 'sha256sum', 'sleep', 'sort', 'stat',
+    'reboot', 'rm', 'route', 'sed', 'seq', 'setsid', 'sha256sum', 'sleep', 'sort',
     'switch_root', 'sync', 'tail', 'tar', 'tee', 'test', 'touch', 'tr', 'true',
     'udhcpc', 'umount', 'uname', 'uniq', 'wc', 'xargs', 'zcat',
 )

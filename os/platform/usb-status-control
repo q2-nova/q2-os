@@ -21,7 +21,10 @@ owned() {
     case "$pid" in ''|*[!0-9]*) fail 'invalid status PID' ;; esac
     [ "$pid" -gt 1 ] || fail 'invalid status PID'
     alive || return 1
-    actual=$(readlink "$PROC/$pid/exe") || fail 'cannot identify active status process'
+    if ! actual=$(readlink "$PROC/$pid/exe" 2>/dev/null); then
+        alive || return 1
+        fail 'cannot identify active status process'
+    fi
     actual=${actual%" (deleted)"}
     for candidate in "$STATUS_HELPER" "$STATUS_FALLBACK"; do
         expected=$(readlink -f "$candidate" 2>/dev/null || :)

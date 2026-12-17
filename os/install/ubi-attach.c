@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Attach only Q2's existing userdata UBI. No erase, volume-create or format.
  */
+#ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <mtd/mtd-user.h>
@@ -60,6 +62,7 @@ int main(void)
         if (bad < 0) { perror("bad-block query"); close(fd); return 1; }
         if (bad) continue;
         ssize_t n = pread(fd, header, sizeof(header), pos);
+        if (n < 0 && errno == EBADMSG) continue;
         if (n != (ssize_t)sizeof(header)) { perror("UBI header read"); close(fd); return 1; }
         if (valid_ec_header(header)) { valid = 1; break; }
     }

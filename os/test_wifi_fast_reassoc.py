@@ -63,16 +63,18 @@ class FastReassoc(unittest.TestCase):
                 self.assertIsNone(conf)
 
     def test_supplicant_start_passes_the_overlay_and_drops_a_leaked_line(self):
-        start = ['if grep -q "^initial_freq_list=" "$STATE/wpa.conf"; then sed -i "/^initial_freq_list=/d" "$STATE/wpa.conf"; fi',
-                 'if initial_overlay; then "$WPA" -c "$STATE/wpa.conf" -I "$RUN/initial.conf"; else "$WPA" -c "$STATE/wpa.conf"; fi']
-        # Exercise the helper's own up() lines through the real function below.
-        r, _, conf, events, saved = run(['initial_overlay && "$WPA" -I "$RUN/initial.conf" || "$WPA"'], last='2437',
-                                        saved='ctrl_interface=/run/wpa_supplicant\ninitial_freq_list=5500\n')
+        r, _, _, events, saved = run([
+            'STATE_STATUS=$FIXTURE/state-status; echo ready > "$STATE_STATUS"',
+            'LOG=$FIXTURE; mkdir -p "$FIXTURE/ctrl" "$SYS/class/net/wlan0"',
+            'CTRL=$FIXTURE/ctrl; ip() { :; }; power_on() { :; }; sync() { :; }',
+            'wpa() { echo "wpa $*" >> "$FIXTURE/events"; echo 999 > "$RUN/wpa.pid"; }',
+            'up',
+        ], last='2437', saved='ctrl_interface=/run/wpa_supplicant\ninitial_freq_list=5500\n')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('-I', events)
-        self.assertTrue(start)
+        self.assertEqual(saved, 'ctrl_interface=/run/wpa_supplicant\n')
         src = HELPER.read_text()
-        self.assertIn('sed -i \'/^initial_freq_list=/d\' "$STATE/wpa.conf"', src, 'up drops a leaked value before start')
+        self.assertIn('sed \'/^initial_freq_list=/d\' "$STATE/wpa.conf" > "$STATE/wpa.conf.new"', src, 'up drops a leaked value atomically before start')
         self.assertIn('-I "$RUN/initial.conf"', src)
         self.assertIn('    record_channel\n    stop_owned "$RUN/dhcp.pid" udhcpc', src, 'down records the channel before stopping the link')
 

@@ -30,16 +30,20 @@ owned_pid() {
     case "$pid" in ''|*[!0-9]*) fail 'invalid owned PID file' ;; esac
     [ "$pid" -gt 1 ] || fail 'invalid owned PID'
     kill -0 "$pid" 2>/dev/null || { rm -f "$file"; return 1; }
-    [ "$(cat "$PROC/$pid/comm")" = "$expected" ] || fail 'PID is not the expected network process'
+    if ! comm=$(cat "$PROC/$pid/comm" 2>/dev/null); then
+        kill -0 "$pid" 2>/dev/null || { rm -f "$file"; return 1; }
+        fail 'cannot inspect owned network process'
+    fi
+    [ "$comm" = "$expected" ] || fail 'PID is not the expected network process'
 }
 stop_owned() {
     file=$1 expected=$2
     if owned_pid "$file" "$expected"; then
-        kill -TERM "$pid"
+        kill -TERM "$pid" 2>/dev/null || :
         n=0
         while kill -0 "$pid" 2>/dev/null; do
-            [ "$n" -lt 10 ] || fail 'network process did not stop'
-            sleep 1; n=$((n+1))
+            [ "$n" -lt 200 ] || fail 'network process did not stop'
+            sleep 0.05; n=$((n+1))
         done
         rm -f "$file"
     fi
@@ -114,8 +118,8 @@ prepare_interface() {
         fi
         n=0
         while [ ! -d "$SYS/class/net/$IFACE" ]; do
-            [ "$n" -lt 10 ] || fail 'Wi-Fi interface did not enumerate'
-            sleep 1; n=$((n+1))
+            [ "$n" -lt 200 ] || fail 'Wi-Fi interface did not enumerate'
+            sleep 0.05; n=$((n+1))
         done
     fi
     bootmark wlan-driver-ready
@@ -131,14 +135,20 @@ up() {
     if [ ! -e "$STATE/wpa.conf" ]; then
         printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n' > "$STATE/wpa.conf.new"
         chmod 600 "$STATE/wpa.conf.new"
+        sync
         mv "$STATE/wpa.conf.new" "$STATE/wpa.conf"
+        sync
     fi
     bootmark wlan-up-begin
     prepare_interface
     bootmark wlan-supplicant-begin
     # A SAVE_CONFIG may have copied the overlay's value into the saved file.
     if grep -q '^initial_freq_list=' "$STATE/wpa.conf" 2>/dev/null; then
-        sed -i '/^initial_freq_list=/d' "$STATE/wpa.conf"
+        sed '/^initial_freq_list=/d' "$STATE/wpa.conf" > "$STATE/wpa.conf.new"
+        chmod 600 "$STATE/wpa.conf.new"
+        sync
+        mv "$STATE/wpa.conf.new" "$STATE/wpa.conf"
+        sync
     fi
     # The overlay marks a hinted start for the app (net/kick.rs): never stale.
     rm -f "$RUN/initial.conf"
@@ -151,14 +161,14 @@ up() {
     # does, or the next `up` (the player's, after root-init's) finds an
     # unowned control socket and fails.
     n=0
-    while [ ! -s "$RUN/wpa.pid" ] && [ "$n" -lt 30 ]; do sleep .1; n=$((n+1)); done
+    while [ ! -s "$RUN/wpa.pid" ] && [ "$n" -lt 150 ]; do sleep 0.02; n=$((n+1)); done
     bootmark wlan-supplicant-started
 }
 dhcp() {
     owned_pid "$RUN/wpa.pid" wpa_supplicant || fail 'owned supplicant is not running'
     if owned_pid "$RUN/dhcp.pid" udhcpc; then return; fi
     bootmark wlan-dhcp-begin
-    udhcpc -i "$IFACE" -b -p "$RUN/dhcp.pid" -s /usr/libexec/q2-network/dhcp -O 114 -t 5 -T 2 >> "$LOG/wifi.log" 2>&1
+    udhcpc -i "$IFACE" -b -p "$RUN/dhcp.pid" -s /usr/libexec/q2-network/dhcp -O 114 -t 2 -T 1 >> "$LOG/wifi.log" 2>&1
 }
 # The supplicant joined a different saved network: the current lease, address
 # and default route belong to the old one and cannot carry traffic here. Stop
@@ -169,7 +179,7 @@ renew() {
     stop_owned "$RUN/dhcp.pid" udhcpc
     [ ! -d "$SYS/class/net/$IFACE" ] || ip -4 addr flush dev "$IFACE"
     bootmark wlan-dhcp-renew-begin
-    udhcpc -i "$IFACE" -b -p "$RUN/dhcp.pid" -s /usr/libexec/q2-network/dhcp -O 114 -t 5 -T 2 >> "$LOG/wifi.log" 2>&1
+    udhcpc -i "$IFACE" -b -p "$RUN/dhcp.pid" -s /usr/libexec/q2-network/dhcp -O 114 -t 2 -T 1 >> "$LOG/wifi.log" 2>&1
 }
 down() {
     record_channel
@@ -187,8 +197,8 @@ main() {
     case "$1" in up|dhcp|renew|down) ;; *) fail 'unknown action' ;; esac
     n=0
     while ! mkdir "$RUN/control.lock" 2>/dev/null; do
-        [ "$n" -lt 15 ] || fail 'network control lock is busy'
-        sleep 1; n=$((n+1))
+        [ "$n" -lt 300 ] || fail 'network control lock is busy'
+        sleep 0.05; n=$((n+1))
     done
     trap 'rmdir "$RUN/control.lock"' EXIT
     trap 'exit 1' HUP INT TERM

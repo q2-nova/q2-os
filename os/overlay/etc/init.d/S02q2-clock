@@ -9,9 +9,11 @@ case "$1" in
         now=$(date +%s) || exit 1
         if [ "$now" -lt "$floor" ]; then
             date -u -s "@$floor" >/dev/null || exit 1
-            echo build-floor-unsynchronized > /run/q2/clock-status
+            printf 'build-floor-unsynchronized\n' > /run/q2/clock-status.new &&
+                mv -f /run/q2/clock-status.new /run/q2/clock-status
         else
-            echo rtc-or-system > /run/q2/clock-status
+            printf 'rtc-or-system\n' > /run/q2/clock-status.new &&
+                mv -f /run/q2/clock-status.new /run/q2/clock-status
         fi
         ;;
 esac

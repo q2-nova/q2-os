@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-mount -t configfs none /sys/kernel/config
+grep -q ' /sys/kernel/config configfs ' /proc/mounts 2>/dev/null || mount -t configfs none /sys/kernel/config
 g=/sys/kernel/config/usb_gadget/q2diag
 mkdir "$g"
 echo 0x1d6b > "$g/idVendor"

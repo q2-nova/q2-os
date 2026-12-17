@@ -58,7 +58,7 @@ shutdown_installed() {
     if [ -n "$state" ]; then
         { tail -n 63 "$HISTORY" 2>/dev/null
           echo "safe-poweroff up=$(cut -d' ' -f1 "$PROC/uptime" 2>/dev/null) parent=$(tr '\0' ' ' < "$PROC/$PPID/cmdline" 2>/dev/null)"
-        } > "$HISTORY.new" 2>/dev/null && mv "$HISTORY.new" "$HISTORY" 2>/dev/null || :
+        } > "$HISTORY.$$.new" 2>/dev/null && mv "$HISTORY.$$.new" "$HISTORY" 2>/dev/null || rm -f "$HISTORY.$$.new" 2>/dev/null || :
     fi
     # This disarms the supervisor, cancels respawn, and waits for the player
     # to save its database/configuration, release audio and stop Tailscale.
@@ -92,7 +92,7 @@ restore_after_failure() {
     if [ "${card_unmounted:-0}" = 1 ]; then
         case "$card" in
             *' exfat') mount -t exfat -o nosuid,nodev,noexec /dev/mmcblk0p1 "$SD" || restored=0 ;;
-            *' vfat') mount -t vfat -o nosuid,nodev,noexec /dev/mmcblk0p1 "$SD" || restored=0 ;;
+            *' vfat') mount -t vfat -o nosuid,nodev,noexec,utf8,shortname=mixed,errors=remount-ro /dev/mmcblk0p1 "$SD" || restored=0 ;;
             *) restored=0 ;;
         esac
     fi
@@ -113,7 +113,8 @@ main() {
     lock_owned=0
     cleanup() {
         result=$?
-        trap - EXIT
+        trap - EXIT HUP INT TERM
+        set +e
         if [ "$result" != 0 ]; then
             restore_after_failure
             echo failed > "$RUN/poweroff-status"

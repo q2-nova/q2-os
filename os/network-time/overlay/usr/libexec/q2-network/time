@@ -21,7 +21,10 @@ owned() {
     case "$pid" in ''|*[!0-9]*) fail 'invalid service PID' ;; esac
     [ "$pid" -gt 1 ] || fail 'invalid service PID'
     kill -0 "$pid" 2>/dev/null || return 1
-    command=$(tr '\000' ' ' < "$PROC/$pid/cmdline")
+    if ! command=$(tr '\000' ' ' < "$PROC/$pid/cmdline" 2>/dev/null); then
+        kill -0 "$pid" 2>/dev/null || return 1
+        return 1
+    fi
     case "$command" in *q2-network/time*watch*) ;; *) fail 'PID is not the time service' ;; esac
 }
 record_sync() {
@@ -52,17 +55,28 @@ watch() {
     daemon=
     pause=
     cleanup() {
-        trap - EXIT HUP INT TERM
+        trap - EXIT HUP INT TERM USR1
+        set +e
         [ -z "$pause" ] || { kill "$pause" 2>/dev/null || :; wait "$pause" 2>/dev/null || :; }
         [ -z "$daemon" ] || { kill "$daemon" 2>/dev/null || :; wait "$daemon" 2>/dev/null || :; }
-        rm -f "$RUN/service.pid" "$RUN/chronyd.pid"
+        rm -f "$RUN/service.pid" "$RUN/chronyd.pid" "$RUN/chronyd.sock"
         rmdir "$RUN/service.lock"
     }
     trap cleanup EXIT
     trap 'exit 0' HUP INT TERM
-    trap ':' USR1
+    woken=0
+    trap 'woken=1' USR1
     echo $$ > "$RUN/service.pid"
-    [ ! -S "$RUN/chronyd.sock" ] || fail 'unowned chrony socket'
+    if [ -S "$RUN/chronyd.sock" ]; then
+        dpid=
+        [ ! -s "$RUN/chronyd.pid" ] || dpid=$(cat "$RUN/chronyd.pid" 2>/dev/null) || dpid=
+        case "$dpid" in ''|*[!0-9]*) dpid= ;; esac
+        if [ -n "$dpid" ] && [ "$dpid" -gt 1 ] && kill -0 "$dpid" 2>/dev/null &&
+           [ "$(cat "$PROC/$dpid/comm" 2>/dev/null || :)" = chronyd ]; then
+            fail 'unowned chrony socket'
+        fi
+        rm -f "$RUN/chronyd.sock" "$RUN/chronyd.pid"
+    fi
     # Single restart rotation keeps service logs in RAM. No chrony file logging.
     [ ! -e "$LOG/time.log" ] || mv "$LOG/time.log" "$LOG/time.log.old"
     "$CHRONYD" -d -u root -f "$CONFIG" > "$LOG/time.log" 2>&1 &
@@ -80,9 +94,15 @@ watch() {
         else
             delay=10
         fi
+        woken=0
         sleep "$delay" &
         pause=$!
         wait "$pause" || :
+        if [ "$woken" = 1 ]; then
+            woken=0
+            kill "$pause" 2>/dev/null || :
+            wait "$pause" 2>/dev/null || :
+        fi
         pause=
     done
     wait "$daemon"
@@ -93,22 +113,28 @@ main() {
         start)
             owned && return 0
             "$SELF" watch >> "$LOG/time-service.log" 2>&1 &
+            launched=$!
+            n=0
+            while [ ! -s "$RUN/service.pid" ] && kill -0 "$launched" 2>/dev/null; do
+                [ "$n" -lt 40 ] || break
+                sleep 0.05; n=$((n+1))
+            done
             ;;
         watch) watch ;;
         online)
             owned || main start
             # Retry DNS immediately when DHCP supplies a route/resolver. A
             # concurrently starting daemon will retry through its normal loop.
-            "$CHRONYC" -h "$RUN/chronyd.sock" online >/dev/null 2>&1 || :
+            timeout -k 1 3 "$CHRONYC" -h "$RUN/chronyd.sock" online >/dev/null 2>&1 || :
             if owned; then kill -USR1 "$pid" 2>/dev/null || :; fi
             ;;
         stop)
             if owned; then
-                kill -TERM "$pid"
+                kill -TERM "$pid" 2>/dev/null || :
                 n=0
                 while [ -e "$RUN/service.pid" ] && kill -0 "$pid" 2>/dev/null; do
-                    [ "$n" -lt 10 ] || fail 'time service did not stop'
-                    sleep 1; n=$((n+1))
+                    [ "$n" -lt 200 ] || fail 'time service did not stop'
+                    sleep 0.05; n=$((n+1))
                 done
             fi
             ;;

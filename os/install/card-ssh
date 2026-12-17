@@ -48,7 +48,9 @@ serve() {
         trap 'rm -rf "$temporary"' EXIT
         /usr/bin/dropbearkey -t ed25519 -f "$temporary/key" > /dev/null 2>&1
         chmod 600 "$temporary/key"
+        sync
         mv "$temporary/key" "$identity"
+        sync
         rm -rf "$temporary"
         trap - EXIT
     fi

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from build import ROOT, sha
+from build import LOCK, ROOT, sha
 import sdk_release
 
 ARCHIVE = 'target.tar.gz'
@@ -34,6 +34,8 @@ SDK_INPUTS = (
     'LICENSE', 'os/build.py', 'os/fork_checkout.py', 'os/Containerfile', 'os/Config.in', 'os/external.desc',
     'os/external.mk', 'os/configs', 'os/busybox.fragment', 'os/package',
     'os/platform/display.c', 'os/platform/input.c', 'os/platform/input.h', 'os/platform/q2platform.h',
+    'os/probes/abi.c', 'os/probes/alsa.c', 'os/probes/entropy.c', 'os/probes/ffi.c',
+    'os/probes/input.c', 'os/probes/rtc.c', 'os/probes/watchdog-guard.c', 'os/probes/watchdog-transfer.h',
     'os/patches/packages',
     'os/post-build.py', 'os/fixtures.py', 'os/compatibility.py',
     'os/compat/inputs.json', 'os/timezone_data.py', 'os/timezones',
@@ -64,8 +66,9 @@ def freeze(target, sdk_bundle, commit, output):
         raise ValueError('completed Q2 Buildroot target directory required')
     output.mkdir(parents=True)
     archive = output / ARCHIVE
-    subprocess.run(['tar', '--sort=name', '--owner=0', '--group=0', '--numeric-owner',
-                    '-C', target, '-czf', archive, '.'], check=True)
+    epoch = LOCK['source_date_epoch']
+    subprocess.run(['tar', '--sort=name', f'--mtime=@{epoch}', '--owner=0', '--group=0', '--numeric-owner',
+                    '-C', target, '-I', 'gzip -n', '-cf', archive, '.'], check=True)
     (output / RECORD).write_text(json.dumps(identity(sdk, archive), indent=2) + '\n')
     return verify(output, sdk_bundle, commit)
 

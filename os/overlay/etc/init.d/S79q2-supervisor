@@ -20,11 +20,25 @@ start)
     ;;
 stop)
     if [ -f /run/q2nd/supervisor.pid ]; then
-        kill -TERM "$(cat /run/q2nd/supervisor.pid)" 2>/dev/null || :
-        n=0
+        pid=$(cat /run/q2nd/supervisor.pid 2>/dev/null) || pid=
+        case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+        if [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null; then
+            comm=$(cat "/proc/$pid/comm" 2>/dev/null) || comm=
+            case "$comm" in
+                q2-player-super*) kill -TERM "$pid" 2>/dev/null || : ;;
+                *) ! kill -0 "$pid" 2>/dev/null || exit 1 ;;
+            esac
+        fi
+        wait_ms=0
         while [ -S /run/q2nd/health.sock ]; do
-            n=$((n+1)); [ "$n" -lt 30 ] || exit 1
-            sleep 0.1
+            if [ "$wait_ms" -lt 100 ]; then
+                wait_ms=$((wait_ms+10))
+                sleep 0.01
+            else
+                wait_ms=$((wait_ms+100))
+                [ "$wait_ms" -lt 3000 ] || exit 1
+                sleep 0.1
+            fi
         done
     fi
     ;;

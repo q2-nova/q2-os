@@ -195,9 +195,11 @@ stage() {
     mv "$D/image.new" "$(image_path "$candidate")"
     mv "$D/manifest.new" "$D/$candidate.manifest"
     sync
+    checking=1
     mount_image "$candidate" "$CHECK"
     check_version "$CHECK"
     umount "$CHECK" || fail 'validation unmount failed'
+    checking=0
     available=$(free_k)
     case "$available" in ''|*[!0-9]*) fail 'cannot measure free space';; esac
     [ "$available" -ge 2064 ] || fail 'insufficient post-copy reserve'
@@ -258,7 +260,14 @@ confirm() {
 }
 own_control=0
 own_update=0
+checking=0
 cleanup_locks() {
+    trap - EXIT HUP INT TERM
+    set +e
+    if [ "${checking:-0}" = 1 ]; then
+        rm -rf "$R/version-probe"
+        awk -v p="$CHECK" '$2 == p {found=1} END {exit !found}' "$PROC/mounts" 2>/dev/null && umount "$CHECK" 2>/dev/null || :
+    fi
     [ "$own_update" = 0 ] || rmdir "$R/app-update.lock"
     [ "$own_control" = 0 ] || rmdir "$R/control.lock"
 }
@@ -280,6 +289,7 @@ control() {
     # Source the maintained owner rather than racing its lock or stop protocol.
     Q2_SERVICES_SOURCE_ONLY=1 . "$SERVICE"
     unset Q2_SERVICES_SOURCE_ONLY
+    fail() { echo "q2-app-update: $*" >&2; exit 1; }
     control_lock
     own_control=1
     trap cleanup_locks EXIT

@@ -24,6 +24,8 @@ int main(void) {
     if (phase_expired(30000,0) || !phase_expired(30001,0)) return 4;
     /* The first keepalive is never late; later ones are after more than 1 s. */
     if (keepalive_late(0,9000) || keepalive_late(1000,2000) || !keepalive_late(1000,2001)) return 5;
+    if (next_poll_ms(1,1,0) != 750 || next_poll_ms(1,1,490) != 260 || next_poll_ms(1,1,750) != 0 ||
+        next_poll_ms(0,0,0) != 200 || next_poll_ms(0,0,650) != 100) return 6;
     return 0;
 }
 ''')
@@ -208,6 +210,20 @@ int main(void) {
     write_file(rel, "{\\n  \\"release_tag\\": \\"V0.11\\",\\n  \\"app_sha256\\": \\"''' + rel_b + '''\\"\\n}\\n");
     assert(reconcile_release_failures(3, 0, rel, marker) == 0);
     assert(number("state/boot-failures") == 0);
+
+    /* 7. If clearing boot-failures fails, marker_path is NOT updated so next boot retries. */
+    const char *rel_c = "etc/q2-os-release-c.json";
+    const char *marker_c = "state/boot-failures-release-c";
+    write_file(rel_c, "{\\n  \\"release_tag\\": \\"V0.12\\",\\n  \\"app_sha256\\": \\"''' + 'c' * 64 + '''\\"\\n}\\n");
+    record("state/boot-failures", 3);
+    assert(mkdir("state/boot-failures.new", 0700) == 0);
+    assert(reconcile_release_failures(3, 0, rel_c, marker_c) == 3);
+    assert(number("state/boot-failures") == 3);
+    assert(access(marker_c, F_OK) != 0);
+    assert(rmdir("state/boot-failures.new") == 0);
+    assert(reconcile_release_failures(3, 0, rel_c, marker_c) == 0);
+    assert(number("state/boot-failures") == 0);
+    assert(access(marker_c, F_OK) == 0);
     return 0;
 }
 ''')

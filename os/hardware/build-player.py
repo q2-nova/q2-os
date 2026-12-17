@@ -134,10 +134,16 @@ def main():
     config = (ROOT / 'os/overlay/etc/q2-defaults/mainline.toml').read_text()
     config = config.replace('10.0.2.100:8080', '192.168.77.1:4533')
     (root / 'etc/q2-defaults/hardware-fixture.toml').write_text(config)
+    epoch = LOCK['source_date_epoch']
+    def pack_root():
+        paths = sorted(root.rglob('*'))
+        for item in (root, *paths):
+            os.utime(item, (epoch, epoch), follow_symlinks=False)
+        names = b'\0'.join(str(x.relative_to(root)).encode() for x in paths) + b'\0'
+        with (out / 'root.cpio').open('wb') as f:
+            run(['cpio', '--null', '-o', '-H', 'newc', '--owner=0:0', '--reproducible'], input=names, stdout=f, cwd=root)
     (root / 'etc/q2-release.json').write_text(json.dumps({'profile': 'hardware-ram-qualification', 'hardware_qualified': False}) + '\n')
-    names = b'\0'.join(str(x.relative_to(root)).encode() for x in sorted(root.rglob('*'))) + b'\0'
-    with (out / 'root.cpio').open('wb') as f:
-        run(['cpio', '--null', '-o', '-H', 'newc', '--owner=0:0', '--reproducible'], input=names, stdout=f, cwd=root)
+    pack_root()
     def inside(path): return '/work/' + str(path.relative_to(ROOT))
     def engine(args):
         run(['podman', 'run', '--rm', '--network', 'none', '--security-opt', 'label=disable',
@@ -161,9 +167,7 @@ def main():
         shutil.copyfile(driver / '8733bs.ko', modroot / 'extra/8733bs.ko')
         engine(['mipsel-linux-gnu-strip', '--strip-debug', inside(modroot / 'extra/8733bs.ko')])
     engine(['depmod', '-b', inside(root), release])
-    names = b'\0'.join(str(x.relative_to(root)).encode() for x in sorted(root.rglob('*'))) + b'\0'
-    with (out / 'root.cpio').open('wb') as f:
-        run(['cpio', '--null', '-o', '-H', 'newc', '--owner=0:0', '--reproducible'], input=names, stdout=f, cwd=root)
+    pack_root()
     engine(make + ['vmlinux'])
     config = (kout / '.config').read_text()
     if '\nCONFIG_MTD=' in config: raise RuntimeError('RAM qualification must not expose NAND')

@@ -29,7 +29,10 @@ def main():
     archive = out / f'chrony-{VERSION}.tar.gz'
     if not archive.exists():
         with urllib.request.urlopen(f'https://chrony-project.org/releases/{archive.name}', timeout=60) as r:
-            archive.write_bytes(r.read())
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != SHA256:
+            raise RuntimeError('chrony source hash mismatch')
+        archive.write_bytes(data)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
         raise RuntimeError('chrony source hash mismatch')
     source = out / f'chrony-{VERSION}'
@@ -41,7 +44,8 @@ def main():
         '-w', f'/time/chrony-{VERSION}', 'q2-os-build', 'sh', '-ec', '''
 export PATH=/br/host/bin:$PATH
 export CC=mipsel-buildroot-linux-gnu-gcc
-export CFLAGS=-Os
+export CFLAGS="-Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/time=/q2-time"
+export LDFLAGS="-Wl,-z,noexecstack"
 ./configure --host-system=Linux --host-machine=mipsel --prefix=/usr \
  --without-gnutls --without-nettle --without-nss --without-tomcrypt \
  --without-libcap --without-seccomp --without-editline --disable-readline \

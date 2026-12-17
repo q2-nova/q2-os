@@ -76,11 +76,14 @@ def main():
         os.chmod(root / 'sbin/q2-wifi', 0o755)
     # Build the on-device updater with the same Buildroot userspace ABI.
     br_out = a.buildroot_target.resolve().parent
+    updater_out = '/work/build/os/' + profile + '/root/sbin/q2-hw-update'
     build.run(['podman', 'run', '--rm', '--network', 'none', '--security-opt', 'label=disable',
-        '-v', f'{build.ROOT}:/work', '-v', f'{br_out}:/br:ro', 'q2-os-build',
-        '/br/host/bin/mipsel-buildroot-linux-gnu-gcc', '-Os', '-Wall', '-Wextra', '-Werror',
-        '/work/os/hardware/update/q2-hw-update.c', '-o',
-        '/work/build/os/' + profile + '/root/sbin/q2-hw-update'])
+        '-v', f'{build.ROOT}:/work', '-v', f'{br_out}:/br:ro', 'q2-os-build', 'sh', '-ec',
+        f'/br/host/bin/mipsel-buildroot-linux-gnu-gcc -Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE '
+        f'-D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -Wall -Wextra -Werror '
+        f'-ffile-prefix-map=/work=/q2-os -Wl,-z,noexecstack '
+        f'/work/os/hardware/update/q2-hw-update.c -o {updater_out} && '
+        f'/br/host/bin/mipsel-buildroot-linux-gnu-strip {updater_out}'])
     inputs['q2-hw-update.c'] = build.sha(HERE / 'update/q2-hw-update.c')
     if a.updates:
         shutil.copyfile(HERE / 'update-storage', root / 'sbin/q2-update-storage')

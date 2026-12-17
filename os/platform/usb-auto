@@ -43,7 +43,7 @@ step() {
         esac
         lun=$gadget/functions/mass_storage.q2card/lun.0/file
         [ -e "$lun" ] || return 0
-        backing=$(cat "$lun")
+        backing=$(cat "$lun" 2>/dev/null) || return 0
         if [ -z "$backing" ] || [ "$unplugged" = 1 ]; then
             # Only the storage helper can reclaim/remount; never clear backing.
             [ ! -e "$RUN/usb-storage.lock" ] || return 0
@@ -83,7 +83,16 @@ manager_owned() {
     if [ -r "$PROC/$pid/status" ] && awk '/^State:/ && ($2 == "Z" || $2 == "X") { dead=1 } END { exit dead ? 0 : 1 }' "$PROC/$pid/status"; then return 1; fi
     # A shell script's argv is interpreter, exact script, exact action. Never
     # match a substring in a foreign process's arguments before signalling it.
-    tr '\000' '\n' < "$PROC/$pid/cmdline" | awk -v self="$SELF" '
+    if [ ! -r "$PROC/$pid/cmdline" ]; then
+        kill -0 "$pid" 2>/dev/null || return 1
+        fail 'cannot inspect manager PID'
+    fi
+    if ! raw=$(tr '\000' '\n' < "$PROC/$pid/cmdline" 2>/dev/null); then
+        kill -0 "$pid" 2>/dev/null || return 1
+        fail 'cannot inspect manager PID'
+    fi
+    [ -n "$raw" ] || fail 'PID is not this manager'
+    printf '%s\n' "$raw" | awk -v self="$SELF" '
         NR == 1 { interpreter = ($0 == "/bin/sh" || $0 == "/bin/ash" || $0 == "sh" || $0 == "ash") }
         NR == 2 { script = ($0 == self) }
         NR == 3 { action = ($0 == "run") }
@@ -134,7 +143,7 @@ main() {
         run) run_manager ;;
         stop)
             if manager_owned; then
-                kill -TERM "$pid"
+                kill -TERM "$pid" 2>/dev/null || :
                 n=0
                 while kill -0 "$pid" 2>/dev/null; do
                     if [ -r "$PROC/$pid/status" ] && awk '/^State:/ && ($2 == "Z" || $2 == "X") { dead=1 } END { exit dead ? 0 : 1 }' "$PROC/$pid/status"; then break; fi

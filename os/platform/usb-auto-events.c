@@ -19,7 +19,8 @@ static const char *sysroot = "/sys";
 static const char *runroot = "/run/q2";
 static int idle_ms = 30000, active_ms = 1000;
 
-static void recheck(int signal_number) { (void)signal_number; }
+static volatile sig_atomic_t recheck_requested = 0;
+static void recheck(int signal_number) { (void)signal_number; recheck_requested = 1; }
 static long long now_ms(void)
 {
     struct timespec time;
@@ -139,6 +140,11 @@ int main(int argc, char **argv)
     struct sigaction action = { .sa_handler = recheck };
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGUSR1, &action, NULL) < 0) return 1;
+    sigset_t blocked, unblocked;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGUSR1);
+    if (sigprocmask(SIG_BLOCK, &blocked, &unblocked) < 0) return 1;
+    sigdelset(&unblocked, SIGUSR1);
     bool first = true;
     long long deadline = now_ms() + interval();
     for (;;) {
@@ -155,7 +161,9 @@ int main(int argc, char **argv)
         long long now = now_ms(), next = now + interval();
         if (next < deadline) deadline = next;
         int remaining = deadline > now ? (int)(deadline - now) : 0;
-        int ret = poll(fds, (nfds_t)count, remaining);
+        recheck_requested = 0;
+        struct timespec timeout = { .tv_sec = remaining / 1000, .tv_nsec = (remaining % 1000) * 1000000L };
+        int ret = ppoll(fds, (nfds_t)count, &timeout, &unblocked);
         bool changed = ret == 0;
         if (ret < 0 && errno != EINTR) return 1;
         if (ret > 0) {
@@ -171,6 +179,8 @@ int main(int argc, char **argv)
         for (int i = 0; i < event_index; i++) close(fds[i].fd);
         if (changed) {
             if (puts("change") < 0 || fflush(stdout) == EOF) return 1;
+            deadline = now_ms() + interval();
+        } else if (recheck_requested) {
             deadline = now_ms() + interval();
         }
     }

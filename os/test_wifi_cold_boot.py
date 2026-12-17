@@ -71,7 +71,7 @@ prepare_interface
                     'sdhci-ingenic-x2000', appears=appears, managed=True)
                 self.assertEqual(result.returncode == 0, appears, result.stderr)
                 self.assertEqual((binding, unbinding), ('', ''))
-                self.assertEqual(events.count('wait'), 1 if appears else 10)
+                self.assertEqual(events.count('wait'), 1 if appears else 200)
 
     def test_unknown_driver_is_not_touched(self):
         for name in ['unrelated', 'sdhci-ingenic-x2000-extra']:
@@ -85,7 +85,7 @@ prepare_interface
         result, events, binding, unbinding = self.run_fixture('sdhci-ingenic-x2000', appears=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('did not enumerate', result.stderr)
-        self.assertEqual(events.count('wait'), 10)
+        self.assertEqual(events.count('wait'), 200)
         self.assertEqual((binding, unbinding), ('13460000.mmc\n',) * 2)
 
 

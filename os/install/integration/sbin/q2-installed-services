@@ -18,9 +18,10 @@ LOG=/run/log
 SD_MOUNT=/mnt/mmc
 SD_DEV=/dev/mmcblk0p1
 # FAT32 cards: fat/vfat ship as modules outside modules.dep (insmod by path).
-FAT_MODULES=/lib/modules/7.3.0-q2+/kernel/fs/fat
+FAT_MODULES=/lib/modules/$(uname -r)/kernel/fs/fat
 RAM_MEDIA=/run/q2-media
 STATUS_CONTROL=/usr/sbin/q2-usb-status-control
+SAFE_POWEROFF=/sbin/q2-safe-poweroff
 umask 077
 fail() { echo "q2-installed-services: $*" >&2; exit 1; }
 bootmark() {
@@ -234,11 +235,18 @@ run_service() {
     # and trigger a clean power-off when running on real installed storage.
     if [ -d "$STATE_ROOT" ] && [ -w "$STATE_ROOT" ]; then
         h="$STATE_ROOT/power-history"
-        { tail -n 63 "$h" 2>/dev/null; echo "service-crash-poweroff up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0) rtc=$(date +%s 2>/dev/null || echo 0) failures=$failures"; } > "$h.new" 2>/dev/null &&
-            mv "$h.new" "$h" 2>/dev/null || :
+        { tail -n 63 "$h" 2>/dev/null; echo "service-crash-poweroff up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0) rtc=$(date +%s 2>/dev/null || echo 0) failures=$failures"; } > "$h.$$.new" 2>/dev/null &&
+            sync && mv "$h.$$.new" "$h" 2>/dev/null && sync || rm -f "$h.$$.new" 2>/dev/null || :
     fi
-    if [ -x /sbin/q2-safe-poweroff ] && [ ! -e "$RUN/rescue" ]; then
-        /sbin/q2-safe-poweroff || :
+    if [ -x "$SAFE_POWEROFF" ] && [ ! -e "$RUN/rescue" ]; then
+        trap - EXIT HUP INT TERM
+        bootmark service-cleanup-supervisor-begin
+        "$SUPERVISOR" stop || :
+        bootmark service-cleanup-supervisor-returned
+        [ ! -x "$APP_UPDATE" ] || "$APP_UPDATE" unmount || :
+        rm -f "$RUN/app-preparing" "$RUN/app-player" "$RUN/app-image" "$RUN/player.pid" "$RUN/launcher.pid" "$RUN/ready" "$RUN/service.started"
+        rmdir "$RUN/launcher.lock" 2>/dev/null || :
+        exec "$SAFE_POWEROFF"
     fi
     fail 'player restart limit reached; diagnostics remain active'
 }

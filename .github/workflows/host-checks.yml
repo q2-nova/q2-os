@@ -21,6 +21,7 @@ jobs:
         run: python3 tools/check_docs.py
       - name: Check Python entry points and shell syntax
         run: |
+          set -e
           python3 -m compileall -q os kernel tools
           python3 os/build.py --help
           python3 os/rust-build.py --help
@@ -29,8 +30,10 @@ jobs:
           python3 os/install/build.py --help
           python3 os/install/generated_userdata.py --help
           python3 os/install/test_boot.py --help
-          for script in os/hardware/player-bringup os/hardware/usb-storage os/install/bootstrap os/install/card-ssh os/install/diagnostic-ssh os/install/qemu-ready os/install/root-init os/install/state os/launcher.sh; do
-            sh -n "$script"
+          for script in $(find os kernel tools -type f | sort); do
+            if head -n 1 "$script" | grep -qE '^#!/bin/sh([[:space:]]|$)'; then
+              sh -n "$script"
+            fi
           done
       - name: Test artifact and root filesystem input controls
         run: |
@@ -48,20 +51,46 @@ jobs:
           python3 os/test_kernel_faults.py
           python3 os/test_driver_functions.py
           python3 os/test_x2000_c.py
+          python3 os/test_relink_stock_radio.py
+          python3 os/test_bluetooth_firmware.py
+          python3 os/test_stock_bluetooth.py
+          python3 os/test_profile_inventory.py
+          python3 os/install/test_audit_refresh.py
+          python3 os/install/test_cpm_debug.py
+          python3 os/install/test_skipbad_proof.py
+          python3 os/install/test_stock_regdb.py --help
+          python3 tools/test_fetch_firmware.py
           python3 os/compose_ci.py --help
           python3 os/install/kernel_base.py --help
-      - name: Test SSH keys, the launcher and card storage
+      - name: Test SSH keys, the launcher, services, sleep, and card storage
         run: |
           python3 os/hardware/test_hostkey.py
+          python3 os/hardware/test_package.py
+          python3 os/hardware/test_player_bringup.py
+          python3 os/install/test_ssh_mux.py
           python3 os/test_launcher.py
+          python3 os/test_installed_services.py
+          python3 os/test_poweroff.py
+          python3 os/test_system_sleep.py
+          python3 os/test_supervisor_boot_accounting.py
           python3 os/test_usb_storage.py
+          python3 os/test_usb_auto.py
+          python3 os/test_usb_auto_idle.py
+          python3 os/test_usb_status.py
+          python3 os/test_wifi_cold_boot.py
+          python3 os/test_wifi_fast_reassoc.py
+          python3 os/test_wifi_power_off.py
+          python3 os/test_wifi_renew.py
+          python3 os/test_network_bootmarks.py
+          python3 os/test_charge_process.py
           python3 os/test_root_init_overlap.py
           python3 os/test_install_root_init.py
           python3 os/test_usb_disconnect_startup.py
           python3 os/test_memory_guard.py
+          python3 os/network-time/test_service.py
           python3 os/install/test_guest_script.py
           python3 os/install/test_guest_failure.py
-      - name: Compile and inspect the native platform bridge
+      - name: Compile and inspect the native platform bridge and C helpers
         run: |
           mkdir -p build/ci
           gcc -Wall -Wextra -Werror -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64 -fPIC -shared \
@@ -76,3 +105,6 @@ jobs:
           rc=0
           build/ci/q2-usb-auto-events --invalid-test-argument || rc=$?
           test "$rc" -eq 2
+          for src in os/install/ubi-attach.c os/hardware/update/q2-hw-update.c os/hardware/init-splash.c os/probes/player-supervisor.c os/probes/memory-guard.c; do
+            gcc -O2 -D_FORTIFY_SOURCE=1 -Wall -Wextra -Werror -o "build/ci/$(basename "$src" .c)" "$src"
+          done

@@ -27,7 +27,14 @@ static volatile sig_atomic_t stopping;
 static void stop(int sig) { (void)sig; stopping = 1; }
 static long long now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec*1000LL+t.tv_nsec/1000000; }
 static int number(const char *path) { int n=0; FILE *f=fopen(path,"r"); if(f) { if(fscanf(f,"%d",&n)!=1) n=0; fclose(f); } return n; }
-static void record(const char *path,int n) { FILE *f=fopen(path,"w"); if(!f) exit(2); fprintf(f,"%d\n",n); if(fclose(f)) exit(2); }
+static void record(const char *path,int n) {
+    char temp[256];
+    if(snprintf(temp,sizeof(temp),"%s.new",path)>=(int)sizeof(temp)) exit(2);
+    FILE *f=fopen(temp,"w");
+    if(!f) exit(2);
+    int bad=fprintf(f,"%d\n",n)<0 || fflush(f);
+    if(fclose(f) || bad || rename(temp,path)) { unlink(temp); exit(2); }
+}
 /* A USB handoff restarts supervision within the same kernel boot. Its pending
  * increment is already charged: reaching the limit must not reject continuation
  * of that very attempt. A new uncounted boot still obeys the three-failure gate. */
@@ -138,8 +145,8 @@ static int reconcile_release_failures(int failures, int counted, const char *rel
         fclose(f);
     }
     if(!strcmp(previous,current)) return failures;
-    if(atomic_write_line(marker_path,current)) return failures;
     if(failures!=0 && persist_failures(0)) return failures;
+    if(atomic_write_line(marker_path,current)) return 0;
     return 0;
 }
 static int claim_disarm_credit(void) {
@@ -178,6 +185,14 @@ static void journal(const char *format, ...) {
 /* A late keepalive is the early sign of the stall that ends in a reset. */
 static int keepalive_late(long long previous, long long current) {
     return previous>0 && current-previous>1000;
+}
+/* Keep idle healthy polls at 750 ms while capping waits after earlier wakeups
+ * so a pulse never pushes the next WDIOC_KEEPALIVE past keepalive_late(). */
+static int next_poll_ms(int live, int confirmed, long long elapsed_ms) {
+    long long base=(live && confirmed) ? 750 : 200;
+    long long until_due=750-elapsed_ms;
+    if(until_due<0) until_due=0;
+    return (int)(until_due<base ? until_due : base);
 }
 static void harden(void) {
     journal_kmsg=open("/dev/kmsg",O_WRONLY|O_CLOEXEC);
@@ -227,7 +242,13 @@ int main(void) {
     }
     int sock=socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0), enabled=1;
     struct sockaddr_un addr={.sun_family=AF_UNIX}; strcpy(addr.sun_path,"/run/q2nd/health.sock");
-    if(sock<0 || setsockopt(sock,SOL_SOCKET,SO_PASSCRED,&enabled,sizeof(enabled)) || bind(sock,(void*)&addr,sizeof(addr))) { perror("health socket"); return 2; }
+    if(sock<0 || setsockopt(sock,SOL_SOCKET,SO_PASSCRED,&enabled,sizeof(enabled)) || bind(sock,(void*)&addr,sizeof(addr))) {
+        perror("health socket");
+        if(sock>=0) close(sock);
+        unlink("/run/q2nd/supervisor.pid");
+        close(fd);
+        return 2;
+    }
     harden();
     puts("Q2_SUPERVISOR_STARTED"); fflush(stdout);
     long long start=now(), ui=0,audio=0,healthy=0,fed=0; int player=0,confirmed=0,restarts=0,was_preparing=0;
@@ -288,7 +309,7 @@ int main(void) {
             if(ioctl(fd,WDIOC_KEEPALIVE,NULL)) { journal("keepalive failed"); return 2; }
             fed=feeding;
         }
-        struct pollfd p={.fd=sock,.events=POLLIN}; poll(&p,1,(live && confirmed) ? 750 : 200);
+        struct pollfd p={.fd=sock,.events=POLLIN}; poll(&p,1,next_poll_ms(live,confirmed,feeding-fed));
     }
     int restore=15;
     (void)ioctl(fd,WDIOC_SETTIMEOUT,&restore);

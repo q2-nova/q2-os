@@ -20,9 +20,14 @@ def main():
         if not (libnl / name).is_file():
             parser.error(f'missing static library {name}')
     record = json.loads((root / 'radio-source.json').read_text())
+    links = record.get('links')
+    if not isinstance(links, dict) or not links:
+        raise ValueError('radio-source.json must contain a non-empty links mapping')
     out.mkdir(parents=True)
-    for tool in ('wpa_supplicant', 'hostapd', 'iw'):
-        command = [item.replace('{libnl}', str(libnl)) for item in record['links'][tool]]
+    for tool, template in links.items():
+        if Path(tool).name != tool or tool in ('.', '..'):
+            raise ValueError(f'invalid tool name in radio-source.json: {tool!r}')
+        command = [item.replace('{libnl}', str(libnl)) for item in template]
         command[command.index('-o') + 1] = str(out / tool)
         subprocess.run([sdk / 'bin' / (PREFIX + 'gcc'), *command], cwd=root, check=True)
         subprocess.run([sdk / 'bin' / (PREFIX + 'strip'), out / tool], check=True)

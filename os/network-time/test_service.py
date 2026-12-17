@@ -137,6 +137,64 @@ main "$@"
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def test_stale_socket_cleanup_and_usr1_reaps_sleep_without_orphan(self):
+        import socket
+        helper = self.root / 'q2-network/time'
+        helper.parent.mkdir()
+        daemon = self.root / 'chronyd'
+        daemon.write_text('#!/usr/bin/python3\nimport time\nwhile True: time.sleep(1)\n')
+        daemon.chmod(0o755)
+        client = self.root / 'chronyc'
+        client.write_text('#!/bin/sh\necho x >> "$FIXTURE/chronyc-calls"\nexit 1\n')
+        client.chmod(0o755)
+        # Create a stale AF_UNIX socket with no live chronyd.
+        with socket.socket(socket.AF_UNIX) as sock:
+            fd = os.open(self.root / 'run', os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                sock.bind(f'/proc/self/fd/{fd}/chronyd.sock')
+            finally:
+                os.close(fd)
+        helper.write_text(f'''#!/bin/sh
+Q2_TIME_SOURCE_ONLY=1
+. "{HELPER}"
+RUN=$FIXTURE/run
+LOG=$FIXTURE/log
+TRUST=$FIXTURE/trust
+STATUS=$FIXTURE/clock-status
+STATE_STATUS=$FIXTURE/state-status
+SELF=$FIXTURE/q2-network/time
+CHRONYD=$FIXTURE/chronyd
+CHRONYC=$FIXTURE/chronyc
+has_default_route() {{ [ -e "$FIXTURE/route" ]; }}
+sleep() {{
+    echo "$1" >> "$FIXTURE/sleep-args"
+    if [ "$1" = 120 ]; then exec sh -c 'echo $$ > "$1/sleep120.pid"; exec sleep 60' _ "$FIXTURE"; fi
+    command sleep 0.05
+}}
+main "$@"
+''')
+        helper.chmod(0o755)
+        env = dict(os.environ, FIXTURE=str(self.root))
+        subprocess.run([str(helper), 'start'], env=env, check=True, timeout=5)
+        try:
+            self.assertTrue((self.root / 'run/service.pid').is_file())
+            self.assertFalse((self.root / 'run/chronyd.sock').exists())
+            deadline = time.monotonic() + 5
+            while not (self.root / 'sleep120.pid').exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            sleep_pid = int((self.root / 'sleep120.pid').read_text())
+            (self.root / 'route').touch()
+            subprocess.run([str(helper), 'online'], env=env, check=True, timeout=5)
+            deadline = time.monotonic() + 5
+            while not (self.root / 'chronyc-calls').exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(sleep_pid, 0)
+        finally:
+            subprocess.run([str(helper), 'stop'], env=env, check=True, timeout=5)
+
 
 if __name__ == '__main__':
     unittest.main()
