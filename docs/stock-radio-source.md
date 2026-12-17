@@ -4,9 +4,9 @@ This archive accompanies a stock Q2 firmware build. `radio-source.json`
 identifies the SDK and platform used, the shipped Wi-Fi binaries, and the
 production Linux revision, kernel build environment and Realtek module. The
 upstream archives in `sources/` contain the original license notices, including
-the libnl LGPL text. The radio tools use libnl, wpa_supplicant, hostapd, iw and
-dnsmasq. The archive also includes the signed wireless regulatory database's
-upstream source and ISC notice.
+the libnl LGPL text and OpenSSL Apache-2.0 text. The radio tools use libnl,
+OpenSSL, wpa_supplicant, hostapd, iw and dnsmasq. The archive also includes the
+signed wireless regulatory database's upstream source and ISC notice.
 
 `sources/rtl8733bs-patched.tar.gz` contains the complete patched vendor
 driver tree. It includes Realtek's GPLv2 notice and the controller firmware
@@ -30,7 +30,7 @@ python3 relink.py --sdk /path/to/relocated-sdk \
   --libnl /path/to/modified/libnl/install/lib --out relinked
 ```
 
-The archive supplies the exact non-libnl objects and link commands for
-`wpa_supplicant`, `hostapd` and `iw`. Passing the supplied `libnl/` directory
-instead reproduces the shipped binaries, whose SHA-256 digests are in
-`radio-source.json`.
+The archive supplies the exact non-libnl objects, static OpenSSL EC archives in
+`objects/openssl/`, and link commands for `wpa_supplicant`, `hostapd` and `iw`.
+Passing the supplied `libnl/` directory instead reproduces the shipped binaries,
+whose SHA-256 digests are in `radio-source.json`.

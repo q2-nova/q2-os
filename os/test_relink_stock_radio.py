@@ -51,6 +51,27 @@ class RelinkStockRadioTest(unittest.TestCase):
         self.assertIn(f'{self.libnl}/libnl-3.a', calls[0])
         self.assertTrue(calls[1].endswith(str(out / 'wpa_supplicant')))
 
+    def test_relinks_wpa3_manifest_with_bundled_openssl_archives(self):
+        (self.bundle / 'objects/openssl').mkdir(parents=True)
+        (self.bundle / 'objects/openssl/libssl.a').write_bytes(b'ssl')
+        (self.bundle / 'objects/openssl/libcrypto.a').write_bytes(b'crypto')
+        (self.bundle / 'radio-source.json').write_text(json.dumps({
+            'schema': 1,
+            'links': {'wpa_supplicant': ['main.o', '-L{libnl}', '-Lobjects/openssl',
+                                         '-lnl-3', '-lssl', '-lcrypto', '-o', 'wpa_supplicant']},
+        }))
+        out = self.tmp / 'out-wpa3'
+        subprocess.run([sys.executable, str(self.bundle / 'relink.py'),
+                        '--sdk', str(self.sdk), '--libnl', str(self.libnl), '--out', str(out)],
+                       check=True, capture_output=True, text=True)
+        self.assertTrue((out / 'wpa_supplicant').is_file())
+        calls = (self.bundle / 'invoked.txt').read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertIn(f'-L{self.libnl}', calls[0])
+        self.assertIn('-Lobjects/openssl', calls[0])
+        self.assertIn('-lssl', calls[0])
+        self.assertIn('-lcrypto', calls[0])
+
     def test_rejects_path_traversal_tool_name(self):
         (self.bundle / 'radio-source.json').write_text(json.dumps({
             'schema': 1,

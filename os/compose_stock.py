@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import fetch_firmware
 
 SUPPLICANT = ('wpa_supplicant', 'wpa_cli')
+STOCK_WIFI_PROFILE = 'WPA2/WPA3 SAE with PMF, static OpenSSL EC'
 STOCK_MANIFEST = 'stock-inputs.json'
 STOCK_OVERLAY = ROOT / 'os/install/integration'
 
@@ -37,8 +38,8 @@ def wifi_inputs(directory):
     if expected.get('builder_sha256') != sha(ROOT / 'os/hardware/build-wifi-tools.py'):
         raise ValueError('Wi-Fi tools require the current public build recipe')
     binaries = {name: sha(sdk_release.regular(directory / 'bin', name)) for name in SUPPLICANT}
-    if expected.get('binaries') != binaries or expected.get('profile') != 'WPA2 internal crypto':
-        raise ValueError('Wi-Fi supplicant differs from the supported WPA2 profile receipt')
+    if expected.get('binaries') != binaries or expected.get('profile') != STOCK_WIFI_PROFILE:
+        raise ValueError('Wi-Fi supplicant differs from the supported WPA2/WPA3 profile receipt')
     return {'supplicant_receipt_sha256': sha(receipt)}
 
 
@@ -76,7 +77,7 @@ def prepare_radio_kernel(assets, output, platform):
         restore(assets, working)
         wifi = output / 'wifi'
         run([sys.executable, ROOT / 'os/hardware/build-wifi-tools.py',
-             '--buildroot-output', working, '--output', wifi])
+             '--wpa3', '--buildroot-output', working, '--output', wifi])
     kernel = produce(assets, assets, output / 'kernel', stock_wifi=True)
     record = {'profile': 'keyless-stock-wifi', 'platform': platform, 'wifi': wifi_inputs(wifi),
               'kernel_manifest_sha256': sha(output / 'kernel/kernel-base.json'),

@@ -20,6 +20,7 @@ PREFIX = 'mipsel-buildroot-linux-gnu-'
 WIFI_RECIPE = ROOT / 'os/hardware/build-wifi-tools.py'
 DRIVER_RECIPE = ROOT / 'kernel/rtl8733bs/prepare.py'
 LIBNL = ('libnl-3.a', 'libnl-genl-3.a')
+OPENSSL_LIBS = ('libssl.a', 'libcrypto.a')
 LINKS = {
     'wpa_supplicant': ('wpa_supplicant-2.12/wpa_supplicant', ('PKG_CONFIG=false',)),
 }
@@ -58,7 +59,7 @@ def link_arguments(wifi, dest, binary):
             shutil.copyfile(obj, copy)
             result.append(str(relative))
         elif arg == '-L/wifi/sysroot/usr/lib':
-            result.append('-L{libnl}')
+            result.extend(('-L{libnl}', '-Lobjects/openssl'))
         elif arg.startswith('/') or '/wifi/' in arg:
             raise ValueError(f'unsupported stock link path for {binary}')
         else:
@@ -166,7 +167,8 @@ def export(kit, image, sdk, output):
         stage = Path(temporary)
         sources = stage / 'sources'
         sources.mkdir()
-        pins = module(WIFI_RECIPE).SOURCES
+        recipe = module(WIFI_RECIPE)
+        pins = {**recipe.SOURCES, 'openssl-3.6.5': recipe.OPENSSL}
         for url, expected in pins.values():
             path = regular(wifi, url.rsplit('/', 1)[1])
             if sha(path) != expected:
@@ -187,6 +189,10 @@ def export(kit, image, sdk, output):
         baseline.mkdir()
         for name in LIBNL:
             shutil.copyfile(regular(wifi / 'sysroot/usr/lib', name), baseline / name)
+        openssl_dir = stage / 'objects/openssl'
+        openssl_dir.mkdir(parents=True)
+        for name in OPENSSL_LIBS:
+            shutil.copyfile(regular(wifi / 'sysroot/usr/lib', name), openssl_dir / name)
         links = {}
         for binary in LINKS:
             arguments = link_arguments(wifi, stage, binary)

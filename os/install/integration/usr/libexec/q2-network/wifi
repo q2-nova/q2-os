@@ -36,6 +36,13 @@ owned_pid() {
     fi
     [ "$comm" = "$expected" ] || fail 'PID is not the expected network process'
 }
+any_process() {
+    for comm in "$PROC"/[0-9]*/comm; do
+        [ -r "$comm" ] || continue
+        [ "$(cat "$comm" 2>/dev/null)" != "$1" ] || return 0
+    done
+    return 1
+}
 stop_owned() {
     file=$1 expected=$2
     if owned_pid "$file" "$expected"; then
@@ -129,7 +136,12 @@ prepare_interface() {
 }
 up() {
     [ "$(cat "$STATE_STATUS")" = ready ] || fail 'internal state is unavailable'
+    had_wpa_pid=0
+    [ ! -f "$RUN/wpa.pid" ] || had_wpa_pid=1
     if owned_pid "$RUN/wpa.pid" wpa_supplicant; then return; fi
+    if [ "$had_wpa_pid" = 1 ] && [ ! -L "$CTRL/$IFACE" ] && [ -S "$CTRL/$IFACE" ] && ! any_process wpa_supplicant; then
+        rm -f "$CTRL/$IFACE"
+    fi
     [ ! -S "$CTRL/$IFACE" ] || fail 'unowned supplicant control socket; refusing to replace it'
     mkdir -p "$STATE"
     if [ ! -e "$STATE/wpa.conf" ]; then
@@ -185,6 +197,9 @@ down() {
     record_channel
     stop_owned "$RUN/dhcp.pid" udhcpc
     stop_owned "$RUN/wpa.pid" wpa_supplicant
+    if [ ! -L "$CTRL/$IFACE" ] && [ -S "$CTRL/$IFACE" ] && ! any_process wpa_supplicant; then
+        rm -f "$CTRL/$IFACE"
+    fi
     if [ -d "$SYS/class/net/$IFACE" ]; then
         ip -4 addr flush dev "$IFACE"
         ip link set "$IFACE" down

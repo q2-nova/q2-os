@@ -124,6 +124,45 @@ prepare_interface
         (self.root/'state-status').write_text('missing\n')
         self.run_shell(self.source('wifi')+'up\n',False)
         self.assertFalse((self.root/'state/wpa.conf').exists())
+    def test_wifi_up_refuses_unowned_socket_and_recovers_dead_owned_socket(self):
+        import socket as sockmod
+        ctrl = self.root / 'ctrl'
+        ctrl.mkdir(parents=True, exist_ok=True)
+        sock_path = ctrl / 'wlan0'
+        def make_socket():
+            sock_path.unlink(missing_ok=True)
+            s = sockmod.socket(sockmod.AF_UNIX, sockmod.SOCK_DGRAM)
+            s.bind(str(sock_path))
+            s.close()
+        # 1) Unowned socket (no wpa.pid): must refuse
+        make_socket()
+        out = self.run_shell(self.source('wifi') + f'CTRL={ctrl}\nup\n', False)
+        self.assertIn('unowned supplicant control socket', out)
+        self.assertTrue(sock_path.exists())
+        # 2) Dead owned wpa.pid but another live wpa_supplicant exists: must refuse
+        make_socket()
+        (self.root / 'run/wpa.pid').write_text('999999\n')
+        self.network_process(456, 'wpa_supplicant')
+        out = self.run_shell(self.source('wifi') + f'CTRL={ctrl}\nkill() {{ return 1; }}\nup\n', False)
+        self.assertIn('unowned supplicant control socket', out)
+        self.assertTrue(sock_path.exists())
+        # 3) Dead owned wpa.pid and no live wpa_supplicant: recovers orphaned socket
+        (self.root / 'proc/456/comm').unlink()
+        (self.root / 'run/wpa.pid').write_text('999999\n')
+        (self.root / 'sys/class/net/wlan0').mkdir(parents=True, exist_ok=True)
+        wpa = self.root / 'wpa'
+        wpa.write_text('#!/bin/sh\necho wpa-recovered >> "$FIXTURE/events"\n')
+        wpa.chmod(0o755)
+        self.run_shell(self.source('wifi') + f'''
+CTRL={ctrl}
+WPA=$FIXTURE/wpa
+kill() {{ return 1; }}
+ip() {{ :; }}
+sleep() {{ :; }}
+up
+''')
+        self.assertFalse(sock_path.exists())
+        self.assertIn('wpa-recovered', self.events.read_text())
     def test_dhcp_metrics_use_only_numeric_uptime_after_configuration(self):
         (self.root/'proc/uptime').write_text('12.34 9.00\n')
         script=self.source('dhcp')+'''
