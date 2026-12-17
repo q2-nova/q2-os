@@ -204,9 +204,10 @@ media_setup
 ''',False)
     def service_script(self,fail=False):
         player=self.root/'player'
-        if fail:player.write_text('#!/bin/sh\necho player-start >> "$FIXTURE/events"\nexit 7\n')
+        if fail:player.write_text('#!/bin/sh\nif [ "${1:-}" = --telemetry-process-exit ]; then exit 3; fi\necho player-start >> "$FIXTURE/events"\nexit 7\n')
         else:player.write_text('''#!/usr/bin/env python3
-import os,signal,time
+import os,signal,sys,time
+if '--telemetry-process-exit' in sys.argv: raise SystemExit(3)
 from pathlib import Path
 p=Path(os.environ['FIXTURE'])/'events'
 def event(s):
