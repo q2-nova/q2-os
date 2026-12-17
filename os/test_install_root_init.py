@@ -60,5 +60,14 @@ loopback_setup
                         text.index('if [ "$peripherals_ready" = 1 ] && [ "$telemetry_ready" = 1 ]; then'))
         self.assertIn('diagnostics retained', text)
 
+    def test_rescue_applets_include_ram_trial_requirements(self):
+        import sys
+        os_dir = str(ROOT / 'os')
+        if os_dir not in sys.path:
+            sys.path.insert(0, os_dir)
+        from install import kernel_build
+        for required in ('chroot', 'md5sum', 'sha256sum'):
+            self.assertIn(required, kernel_build.RESCUE_APPLETS)
+
 
 if __name__ == '__main__': unittest.main()

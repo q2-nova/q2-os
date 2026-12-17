@@ -11,6 +11,7 @@
  * keepalive is written to the kernel log and the pmsg record, which survive
  * the reset. */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <linux/watchdog.h>
 #include <sched.h>
 #include <signal.h>
@@ -45,16 +46,101 @@ static int clean_disarm_failures(int failures, int confirmed, int live) {
     if(!confirmed || !live) return failures;
     return failures>0 ? failures-1 : 0;
 }
-static int persist_failures(int n) {
-    const char *temp="/state/app/boot-failures.new";
+static int atomic_write_line(const char *path, const char *line) {
+    char temp[256], dirpath[256];
+    if(snprintf(temp, sizeof(temp), "%s.new", path) >= (int)sizeof(temp)) return -1;
     FILE *f=fopen(temp,"w");
     if(!f) return -1;
-    int bad=fprintf(f,"%d\n",n)<0 || fflush(f) || fsync(fileno(f));
+    int bad=fprintf(f,"%s\n",line)<0 || fflush(f) || fsync(fileno(f));
     if(fclose(f)) bad=1;
-    if(bad || rename(temp,"/state/app/boot-failures")) return -1;
-    int dir=open("/state/app",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(bad || rename(temp,path)) return -1;
+    const char *slash=strrchr(path,'/');
+    if(!slash) {
+        strcpy(dirpath,".");
+    } else if(slash==path) {
+        strcpy(dirpath,"/");
+    } else {
+        size_t len=(size_t)(slash-path);
+        if(len>=sizeof(dirpath)) return -1;
+        memcpy(dirpath,path,len);
+        dirpath[len]='\0';
+    }
+    int dir=open(dirpath,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if(dir<0) return -1;
     bad=fsync(dir); close(dir); return bad;
+}
+static int persist_failures(int n) {
+    char buf[32];
+    if(snprintf(buf,sizeof(buf),"%d",n)>=(int)sizeof(buf)) return -1;
+    return atomic_write_line("/state/app/boot-failures",buf);
+}
+static int extract_json_string(const char *buf, const char *key, char *out, size_t size) {
+    char pattern[64];
+    if(snprintf(pattern,sizeof(pattern),"\"%s\"",key)>=(int)sizeof(pattern)) return 0;
+    const char *p=buf;
+    size_t klen=strlen(pattern);
+    while((p=strstr(p,pattern))!=NULL) {
+        p+=klen;
+        while(*p==' ' || *p=='\t' || *p=='\r' || *p=='\n') p++;
+        if(*p!=':') continue;
+        p++;
+        while(*p==' ' || *p=='\t' || *p=='\r' || *p=='\n') p++;
+        if(*p!='"') continue;
+        p++;
+        size_t n=0;
+        while(p[n] && p[n]!='"' && p[n]!='\\' && (unsigned char)p[n]>=0x20) {
+            if(n+1>=size) return 0;
+            out[n]=p[n];
+            n++;
+        }
+        if(p[n]!='"' || n==0) return 0;
+        out[n]='\0';
+        return 1;
+    }
+    return 0;
+}
+static int read_release_id(const char *path, char *out, size_t size) {
+    FILE *f=fopen(path,"r");
+    if(!f) return 0;
+    char buf[4096];
+    size_t n=fread(buf,1,sizeof(buf)-1,f);
+    int more=fgetc(f);
+    fclose(f);
+    if(n==0 || more!=EOF) return 0;
+    buf[n]='\0';
+    char val[80];
+    if(extract_json_string(buf,"app_sha256",val,sizeof(val)) && strlen(val)==64) {
+        for(size_t i=0;i<64;i++) {
+            if(!((val[i]>='0' && val[i]<='9') || (val[i]>='a' && val[i]<='f'))) return 0;
+        }
+        return snprintf(out,size,"app:%s",val)<(int)size;
+    }
+    if(extract_json_string(buf,"release_tag",val,sizeof(val)) && strlen(val)<=64) {
+        for(size_t i=0;val[i];i++) {
+            unsigned char c=(unsigned char)val[i];
+            if(!isalnum(c) && c!='.' && c!='_' && c!='-' && c!='+') return 0;
+        }
+        return snprintf(out,size,"tag:%s",val)<(int)size;
+    }
+    return 0;
+}
+static int reconcile_release_failures(int failures, int counted, const char *release_path, const char *marker_path) {
+    if(counted) return failures;
+    char current[96];
+    if(!read_release_id(release_path,current,sizeof(current))) return failures;
+    char previous[96]={0};
+    FILE *f=fopen(marker_path,"r");
+    if(f) {
+        if(fgets(previous,sizeof(previous),f)) {
+            size_t len=strlen(previous);
+            while(len && (previous[len-1]=='\n' || previous[len-1]=='\r')) previous[--len]='\0';
+        }
+        fclose(f);
+    }
+    if(!strcmp(previous,current)) return failures;
+    if(atomic_write_line(marker_path,current)) return failures;
+    if(failures!=0 && persist_failures(0)) return failures;
+    return 0;
 }
 static int claim_disarm_credit(void) {
     /* Claim before changing persistent state. A failed directory fsync can
@@ -128,6 +214,9 @@ int main(void) {
     char status[32]={0}; FILE *state=fopen("/run/q2/state-status","r");
     if(state) { if(!fgets(status,sizeof(status),state)) status[0]=0; fclose(state); }
     int counted=access("/run/q2nd/boot-counted",F_OK)==0;
+    if(!strcmp(status,"ready\n")) {
+        failures=reconcile_release_failures(failures,counted,"/etc/q2-os-release.json","/state/app/boot-failures-release");
+    }
     if(failed_boot_limit(failures,counted) || strcmp(status,"ready\n")) {
         return rescue(fd);
     }

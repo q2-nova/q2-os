@@ -15,11 +15,11 @@ SUPPORT_DIRS = ('bin', 'sbin', 'lib', 'usr/lib', 'usr/sbin', 'dev', 'proc', 'sys
                 'run', 'tmp', 'root', 'etc', 'mnt/mmc', 'mnt/userdata',
                 'state', 'newroot')
 RESCUE_APPLETS = (
-    '[', 'ash', 'awk', 'basename', 'cat', 'chmod', 'chown', 'cp', 'cut', 'date',
+    '[', 'ash', 'awk', 'basename', 'cat', 'chmod', 'chown', 'chroot', 'cp', 'cut', 'date',
     'dd', 'dirname', 'dmesg', 'echo', 'env', 'expr', 'false', 'find', 'grep',
     'gzip', 'head', 'hostname', 'id', 'ifconfig', 'ip', 'kill', 'ln', 'ls',
-    'mkdir', 'mknod', 'mount', 'mv', 'poweroff', 'printf', 'ps', 'readlink',
-    'reboot', 'rm', 'route', 'sed', 'seq', 'setsid', 'sleep', 'sort', 'stat',
+    'md5sum', 'mkdir', 'mknod', 'mount', 'mv', 'poweroff', 'printf', 'ps', 'readlink',
+    'reboot', 'rm', 'route', 'sed', 'seq', 'setsid', 'sha256sum', 'sleep', 'sort', 'stat',
     'switch_root', 'sync', 'tail', 'tar', 'tee', 'test', 'touch', 'tr', 'true',
     'udhcpc', 'umount', 'uname', 'uniq', 'wc', 'xargs', 'zcat',
 )

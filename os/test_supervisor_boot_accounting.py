@@ -147,6 +147,79 @@ int main(void) {
                 result = subprocess.run([str(root / 'policy')], timeout=3)
                 self.assertEqual(result.returncode == 0, variant == 'candidate', variant)
 
+    def test_release_change_resets_persistent_boot_failures_fail_closed(self):
+        base = ROOT / 'build/perf'
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=base) as directory:
+            root = Path(directory)
+            (root / 'state').mkdir()
+            (root / 'etc').mkdir()
+            source = (ROOT / 'os/probes/player-supervisor.c').read_text()
+            source = source.replace('/state/app', 'state').replace('/run/q2nd', 'run')
+            (root / 'supervisor.c').write_text(source)
+            wrapper = root / 'release_reset.c'
+            rel_a = 'a' * 64
+            rel_b = 'b' * 64
+            wrapper.write_text('''#define main production_supervisor_main
+#include "supervisor.c"
+#undef main
+#include <assert.h>
+#undef assert
+#define assert(condition) do { if(!(condition)) return 1; } while(0)
+static void write_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if(!f) exit(2);
+    fputs(text, f);
+    if(fclose(f)) exit(2);
+}
+int main(void) {
+    const char *rel = "etc/q2-os-release.json";
+    const char *marker = "state/boot-failures-release";
+    /* 1. Missing release file must fail closed and preserve failures=3. */
+    unlink(rel);
+    unlink(marker);
+    record("state/boot-failures", 3);
+    assert(reconcile_release_failures(3, 0, rel, marker) == 3);
+    assert(number("state/boot-failures") == 3);
+    assert(failed_boot_limit(3, 0));
+
+    /* 2. Corrupt/empty release file must fail closed. */
+    write_file(rel, "{bad json");
+    assert(reconcile_release_failures(3, 0, rel, marker) == 3);
+    assert(number("state/boot-failures") == 3);
+
+    /* 3. Same-boot restart (counted=1) never resets even with valid new release. */
+    write_file(rel, "{\\n  \\"release_tag\\": \\"V0.10\\",\\n  \\"app_sha256\\": \\"''' + rel_a + '''\\"\\n}\\n");
+    assert(reconcile_release_failures(3, 1, rel, marker) == 3);
+    assert(number("state/boot-failures") == 3);
+
+    /* 4. Uncounted boot with valid new release clears failures=3 -> 0 and records marker. */
+    assert(reconcile_release_failures(3, 0, rel, marker) == 0);
+    assert(number("state/boot-failures") == 0);
+    assert(!failed_boot_limit(0, 0));
+
+    /* 5. Subsequent failures on the SAME release are preserved and trigger rescue at 3. */
+    record("state/boot-failures", 3);
+    assert(reconcile_release_failures(3, 0, rel, marker) == 3);
+    assert(number("state/boot-failures") == 3);
+    assert(failed_boot_limit(3, 0));
+
+    /* 6. Flashing another firmware (app_sha256 changes) clears failures=3 -> 0. */
+    write_file(rel, "{\\n  \\"release_tag\\": \\"V0.11\\",\\n  \\"app_sha256\\": \\"''' + rel_b + '''\\"\\n}\\n");
+    assert(reconcile_release_failures(3, 0, rel, marker) == 0);
+    assert(number("state/boot-failures") == 0);
+    return 0;
+}
+''')
+            built = subprocess.run(
+                ['cc', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT / 'os/probes'),
+                 str(wrapper), '-o', str(root / 'release_reset')],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            result = subprocess.run([str(root / 'release_reset')], timeout=3, cwd=root)
+            self.assertEqual(result.returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()
