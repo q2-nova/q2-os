@@ -123,6 +123,10 @@ check_version() {
     rm -rf "$probe"
 }
 unmount_app() {
+    if [ ! -d "$M" ]; then
+        rm -f "$R/app-build"
+        return
+    fi
     entry=$(awk -v p="$M" '$2 == p {print $1 " " $3}' "$PROC/mounts")
     if [ -z "$entry" ]; then
         rm -f "$R/app-build"

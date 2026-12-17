@@ -92,8 +92,13 @@ stop_service() {
             kill -TERM "$pid"
             n=0
             while kill -0 "$pid" 2>/dev/null; do
-                [ "$n" -lt 25 ] || fail 'player service did not stop'
-                sleep 1; n=$((n+1))
+                [ "$n" -lt 500 ] || fail 'player service did not stop'
+                if sleep 0.05 2>/dev/null; then
+                    n=$((n+1))
+                else
+                    sleep 1
+                    n=$((n+20))
+                fi
             done
         fi
     fi
@@ -156,8 +161,13 @@ run_service() {
             kill -TERM "$player" || :
             n=0
             while kill -0 "$player" 2>/dev/null; do
-                [ "$n" -lt 20 ] || exit 1
-                sleep 1; n=$((n+1))
+                [ "$n" -lt 400 ] || exit 1
+                if sleep 0.05 2>/dev/null; then
+                    n=$((n+1))
+                else
+                    sleep 1
+                    n=$((n+20))
+                fi
             done
             if wait "$player" 2>/dev/null; then code=0; else code=$?; fi
             record_player_exit "$code" "${stop_reason:-launcher-cleanup}"
@@ -255,12 +265,12 @@ start_service() {
     n=0
     while [ ! -e "$RUN/service.started" ]; do
         kill -0 "$launched" 2>/dev/null || fail 'player service startup failed; see RAM log'
-        [ "$n" -lt 300 ] || fail 'player service did not become ready'
-        if sleep 0.05 2>/dev/null; then
+        [ "$n" -lt 1500 ] || fail 'player service did not become ready'
+        if sleep 0.01 2>/dev/null; then
             n=$((n+1))
         else
             sleep 1
-            n=$((n+20))
+            n=$((n+100))
         fi
     done
 }
