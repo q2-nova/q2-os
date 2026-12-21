@@ -50,6 +50,9 @@ exec </dev/ttyS3 >/dev/ttyS3 2>&1
 bootmark installed-init
 # Release sysctls (console log level) before any driver or network burst.
 [ ! -r /etc/sysctl.conf ] || sysctl -q -p /etc/sysctl.conf > /dev/null 2>&1 || :
+# Arm bounded 30 s early-boot hardware watchdog; S79q2-supervisor claims it
+# via /run/q2-wdt/owner.sock once player supervision starts.
+[ ! -x /usr/sbin/q2-watchdog-guard ] || /usr/sbin/q2-watchdog-guard boot > /run/log/watchdog-guard 2>&1 || :
 loopback_ready=0
 if loopback_setup; then
     loopback_ready=1
@@ -137,6 +140,19 @@ bootmark clock-trust-returned
     bootmark clock-network-returned
 ) > /dev/null 2>&1 &
 bootmark clock-services-complete
+# A deliberate cold power-key boot (AXP2101 0x20 bit 0 = 0x01, not a watchdog
+# reset) gets one supervised recovery attempt even if boot-failures reached 3.
+boot_on=unread
+if [ "$peripherals_ready" = 1 ] && [ "$(cat /run/q2/state-status 2>/dev/null)" = ready ] &&
+    [ -f /state/app/boot-failures ] && [ "$(cat /state/app/boot-failures 2>/dev/null)" -ge 3 ] 2>/dev/null; then
+    /sbin/modprobe i2c-dev 2>/dev/null || :
+    boot_on=$(/usr/sbin/i2cget -f -y 6 0x34 0x20 2>/dev/null) || boot_on=unread
+    if [ "$boot_on" = 0x01 ]; then
+        printf '2\n' > /state/app/boot-failures.new 2>/dev/null && sync &&
+            mv -f /state/app/boot-failures.new /state/app/boot-failures && sync ||
+            rm -f /state/app/boot-failures.new
+    fi
+fi
 if [ "$peripherals_ready" = 1 ] && [ "$telemetry_ready" = 1 ]; then
     if [ -x /sbin/q2-installed-services ]; then
         # Complete the serialized launcher-admission handshake before enabling
@@ -157,13 +173,13 @@ bootmark services-requested
 # Power history (q2-factory projects/listening-reliability/STATUS.md, LR-013): the PMIC's power-on and
 # power-off sources (AXP2101 0x20/0x21) at each boot, beside q2-safe-poweroff's
 # own line, tell an orderly shutdown from a key or fault off. Last 64 lines.
-if [ "$peripherals_ready" = 1 ] && [ "$(cat /run/q2/state-status 2>/dev/null)" = ready ]; then
+if [ "$(cat /run/q2/state-status 2>/dev/null)" = ready ]; then
     # i2c-dev is a module nothing else loads at boot (V0.59 recorded "unread").
     (/sbin/modprobe i2c-dev 2>/dev/null || :
      on=$(/usr/sbin/i2cget -f -y 6 0x34 0x20 2>/dev/null) || on=unread
      off=$(/usr/sbin/i2cget -f -y 6 0x34 0x21 2>/dev/null) || off=unread
      h=/state/power-history
-     { tail -n 63 "$h" 2>/dev/null; echo "boot up=$(cut -d' ' -f1 /proc/uptime) rtc=$(date +%s) on=$on off=$off"; } > "$h.$$.new" &&
+     { tail -n 63 "$h" 2>/dev/null; echo "boot up=$(cut -d' ' -f1 /proc/uptime) rtc=$(date +%s) on=$on off=$off peripherals=$peripherals_ready"; } > "$h.$$.new" &&
          mv "$h.$$.new" "$h" || rm -f "$h.$$.new") > /dev/null 2>&1 &
 fi
 # Take one bounded snapshot before USB automation can release the card.
@@ -175,6 +191,16 @@ fi
 bootmark usb-auto-start-begin
 [ ! -x /usr/sbin/q2-usb-auto ] || /usr/sbin/q2-usb-auto start >> /run/log/usb-auto 2>&1
 bootmark usb-auto-start-returned
+# Never leave an unplugged Q2 frozen forever on the lit ~40% init splash screen
+# if startup entered rescue or peripheral bring-up failed.
+if { [ "$peripherals_ready" != 1 ] || [ -e /run/q2nd/rescue ]; } &&
+    [ "$(cat /sys/class/power_supply/axp20x-usb/online 2>/dev/null)" = 0 ] &&
+    ! grep -qw q2.emulated=1 /proc/cmdline 2>/dev/null; then
+    [ ! -w /sys/class/backlight/backlight/brightness ] || printf '0\n' > /sys/class/backlight/backlight/brightness 2>/dev/null || :
+    if [ -x /sbin/q2-safe-poweroff ]; then
+        exec /sbin/q2-safe-poweroff
+    fi
+fi
 echo Q2_INSTALLED_ROOT_READY
 [ ! -x /sbin/q2-sim-ready ] || /sbin/q2-sim-ready &
 dmesg > /run/log/boot

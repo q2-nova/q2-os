@@ -19,7 +19,7 @@
   "rust_toolchain": "nightly-2026-11-12",
   "qemu_url": "https://github.com/q2-nova/qemu.git",
   "linux_production": {
-    "commit": "a2f345f93601951b1fbd24297ce4d3ac60d7d3e7",
+    "commit": "c6d0b053c58a652b97495a664973d604d4a3db4b",
     "url": "https://github.com/q2-nova/linux.git",
     "defconfig": "shanling_q2_production_defconfig"
   },

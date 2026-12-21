@@ -236,6 +236,74 @@ int main(void) {
             result = subprocess.run([str(root / 'release_reset')], timeout=3, cwd=root)
             self.assertEqual(result.returncode, 0)
 
+    def test_usb_preempt_rolls_back_only_unconfirmed_pending_increment(self):
+        base = ROOT / 'build/perf'
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=base) as directory:
+            root = Path(directory)
+            (root / 'state').mkdir()
+            (root / 'run').mkdir()
+            source = (ROOT / 'os/probes/player-supervisor.c').read_text()
+            source = source.replace('/state/app', 'state').replace('/run/q2nd', 'run')
+            (root / 'supervisor.c').write_text(source)
+            wrapper = root / 'usb_preempt.c'
+            wrapper.write_text('''#define main production_supervisor_main
+#include "supervisor.c"
+#undef main
+#include <assert.h>
+#undef assert
+#define assert(condition) do { if(!(condition)) return 1; } while(0)
+static void write_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if(!f) exit(2);
+    fputs(text, f);
+    if(fclose(f)) exit(2);
+}
+int main(void) {
+    /* 1. 20 USB-preempted boots from 0 keep failures == 0. */
+    record("state/boot-failures", 0);
+    write_file("run/state-status", "usb-storage\\n");
+    for(int boot = 0; boot < 20; boot++) {
+        int f = number("state/boot-failures");
+        assert(!failed_boot_limit(f, 0));
+        record("state/boot-failures", f + 1);
+        record("run/boot-counted", 1);
+        credit_usb_preempt_disarm(f + 1, 0, 1, 1, "run/state-status");
+        assert(number("state/boot-failures") == 0);
+        assert(access("run/boot-counted", F_OK) != 0);
+        assert(access("run/boot-credit-claimed", F_OK) != 0);
+    }
+    /* 2. Historical failures=2 survive USB preemption (3 -> 2), never erased to 1. */
+    record("state/boot-failures", 3);
+    record("run/boot-counted", 1);
+    credit_usb_preempt_disarm(3, 0, 1, 1, "run/state-status");
+    assert(number("state/boot-failures") == 2);
+    /* A second call without boot-counted cannot decrement again. */
+    credit_usb_preempt_disarm(2, 0, 1, 1, "run/state-status");
+    assert(number("state/boot-failures") == 2);
+    /* 3. Non-USB hold (state-status == ready) or crashed player (restarts > 1 or dead) earns no rollback. */
+    write_file("run/state-status", "ready\\n");
+    record("state/boot-failures", 3);
+    record("run/boot-counted", 1);
+    credit_usb_preempt_disarm(3, 0, 1, 1, "run/state-status");
+    assert(number("state/boot-failures") == 3);
+    write_file("run/state-status", "usb-storage\\n");
+    credit_usb_preempt_disarm(3, 0, 2, 1, "run/state-status");
+    assert(number("state/boot-failures") == 3);
+    credit_usb_preempt_disarm(3, 0, 1, 0, "run/state-status");
+    assert(number("state/boot-failures") == 3);
+    return 0;
+}
+''')
+            built = subprocess.run(
+                ['cc', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT / 'os/probes'),
+                 str(wrapper), '-o', str(root / 'usb_preempt')],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            result = subprocess.run([str(root / 'usb_preempt')], timeout=3, cwd=root)
+            self.assertEqual(result.returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

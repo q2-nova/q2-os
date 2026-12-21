@@ -53,6 +53,13 @@ static int clean_disarm_failures(int failures, int confirmed, int live) {
     if(!confirmed || !live) return failures;
     return failures>0 ? failures-1 : 0;
 }
+/* USB Drive Mode preempting startup before 5s health confirmation is a valid
+ * device mode, not a failed boot. Roll back only this boot's pending increment
+ * when the player has not crashed (restarts <= 1 and still live). */
+static int usb_preempt_disarm_failures(int failures, int confirmed, int restarts, int player_alive, const char *state_status) {
+    if(confirmed || restarts>1 || !player_alive || !state_status || strcmp(state_status,"usb-storage\n")) return failures;
+    return failures>0 ? failures-1 : 0;
+}
 static int atomic_write_line(const char *path, const char *line) {
     char temp[256], dirpath[256];
     if(snprintf(temp, sizeof(temp), "%s.new", path) >= (int)sizeof(temp)) return -1;
@@ -163,6 +170,16 @@ static int claim_disarm_credit(void) {
 static void credit_clean_disarm(int failures, int confirmed, int live) {
     if(!confirmed || !live || access("/run/q2nd/boot-counted",F_OK) || !claim_disarm_credit()) return;
     int remaining=clean_disarm_failures(failures,confirmed,live);
+    if(!persist_failures(remaining) && !unlink("/run/q2nd/boot-counted")) {
+        unlink("/run/q2nd/boot-credit-claimed");
+    }
+}
+static void credit_usb_preempt_disarm(int failures, int confirmed, int restarts, int player_alive, const char *state_path) {
+    char status[32]={0};
+    FILE *state=fopen(state_path,"r");
+    if(state) { if(!fgets(status,sizeof(status),state)) status[0]=0; fclose(state); }
+    int remaining=usb_preempt_disarm_failures(failures,confirmed,restarts,player_alive,status);
+    if(remaining==failures || access("/run/q2nd/boot-counted",F_OK) || !claim_disarm_credit()) return;
     if(!persist_failures(remaining) && !unlink("/run/q2nd/boot-counted")) {
         unlink("/run/q2nd/boot-credit-claimed");
     }
@@ -317,7 +334,11 @@ int main(void) {
     if(ioctl(fd,WDIOC_SETOPTIONS,&option)) return 2;
     long long tick=now();
     int live=ui && audio && tick-ui<8000 && tick-audio<25000;
-    credit_clean_disarm(failures,confirmed,live);
+    if(confirmed && live) {
+        credit_clean_disarm(failures,confirmed,live);
+    } else {
+        credit_usb_preempt_disarm(failures,confirmed,restarts,player>0 && !kill(player,0),"/run/q2/state-status");
+    }
     close(fd); close(sock); unlink(addr.sun_path); unlink("/run/q2nd/supervisor.pid"); unlink("/run/q2nd/healthy");
     return 0;
 }

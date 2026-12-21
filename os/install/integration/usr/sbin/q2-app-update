@@ -330,7 +330,19 @@ case "$action" in
     status) [ "$#" = 0 ] || fail 'status takes no arguments'; setup; read_state; printf 'Q2STATE1 %s %s %s %s\n' "$active" "$previous" "$staged" "$phase";;
     stage|confirm) control "$@";;
     apply|rollback|disable) [ "$#" = 0 ] || fail 'unexpected arguments'; control "$@";;
-    prepare|failed) [ "$#" = 0 ] || fail 'unexpected arguments'; setup; update_lock; "$action"; update_unlock;;
+    prepare)
+        [ "$#" = 0 ] || fail 'unexpected arguments'
+        if [ -d /state ] && [ ! -L /state ] && [ ! -L "$D" ] && [ ! -L "$R" ] && [ -f "$OS" ] && [ ! -L "$OS" ] &&
+            [ ! -e "$D/state" ] && [ ! -L "$D/state" ] && [ ! -d "$M" ] && [ ! -L "$M" ] &&
+            [ ! -e "$R/app-trial" ] && [ ! -e "$R/app-update.lock" ]; then
+            [ -d "$R" ] || mkdir -p "$R"
+            rm -f "$R/app-build"
+            printf '%s\n' /usr/bin/q2nd > "$R/app-player"
+            printf '%s\n' builtin > "$R/app-image"
+        else
+            setup; update_lock; prepare; update_unlock
+        fi ;;
+    failed) [ "$#" = 0 ] || fail 'unexpected arguments'; setup; update_lock; failed; update_unlock;;
     unmount) [ "$#" = 0 ] || fail 'unexpected arguments'; setup; update_lock; unmount_app; update_unlock;;
     *) fail 'usage: q2-app-update capability|status|stage|apply|confirm|rollback|disable';;
 esac
