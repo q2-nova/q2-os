@@ -405,7 +405,7 @@ static void selector_page(unsigned char page[2048]) {
     memset(page, ' ', 256);
     memcpy(page, "ota:kernel2", sizeof("ota:kernel2") - 1);
 }
-static void arm(const char *card, int commit) {
+static void arm(const char *card, int commit, int do_reboot) {
 #ifdef Q2_UPDATE_TEST
     if (!commit)
         return;
@@ -420,7 +420,7 @@ static void arm(const char *card, int commit) {
     write_all(f, page, sizeof page);
     syncfd(f);
     close(f);
-    puts("TEST: selector and reboot simulated");
+    puts(do_reboot ? "TEST: selector and reboot simulated" : "TEST: selector simulated (no reboot)");
 #else
     (void)card;
     DIR *d = opendir("/sys/class/mtd");
@@ -491,6 +491,11 @@ static void arm(const char *card, int commit) {
     require(!memcmp(old, page, sizeof page), "ota readback mismatch; use key recovery");
     close(f);
     sync();
+    if (!do_reboot) {
+        puts("Recovery selected; ready to reboot.");
+        fflush(stdout);
+        return;
+    }
     puts("Recovery selected; rebooting. Stock recovery may reset unmountable userdata.");
     fflush(stdout);
     if (reboot(RB_AUTOBOOT))
@@ -500,7 +505,7 @@ static void arm(const char *card, int commit) {
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: q2-hw-update check PACKAGE SHA256 | stage PACKAGE SHA256 CARD | "
-                        "apply SHA256 CARD | status CARD\n");
+                        "apply [--no-reboot] SHA256 CARD | status CARD\n");
         return 2;
     }
     if (!strcmp(argv[1], "check")) {
@@ -514,7 +519,15 @@ int main(int argc, char **argv) {
     int staging = !strcmp(argv[1], "stage"), applying = !strcmp(argv[1], "apply"),
         status = !strcmp(argv[1], "status");
     require(staging || applying || status, "unknown command");
-    require(argc == (staging ? 5 : applying ? 4 : 3), "incorrect arguments");
+    int do_reboot = 1;
+    int hash_arg = 2;
+    if (applying && argc == 5 && !strcmp(argv[2], "--no-reboot")) {
+        do_reboot = 0;
+        hash_arg = 3;
+    } else {
+        require(argc == (staging ? 5 : applying ? 4 : 3), "incorrect arguments");
+        hash_arg = staging ? 3 : 2;
+    }
     const char *card = argv[argc - 1];
     card_check(card);
     char store[PATH_MAX], lockpath[PATH_MAX], final[PATH_MAX];
@@ -530,7 +543,7 @@ int main(int argc, char **argv) {
                exists(store) ? store : "absent");
         return 0;
     }
-    const char *hash = argv[staging ? 3 : 2];
+    const char *hash = argv[hash_arg];
     require(hex64(hash), "expected trusted SHA-256");
     mkdir_safe(store);
     char release[PATH_MAX], archive[PATH_MAX], payload[PATH_MAX];
@@ -615,11 +628,11 @@ int main(int argc, char **argv) {
     syncdir(release);
     fprintf(stderr, "Applying via stock recovery. Unmountable userdata may be erased/reset. Main "
                     "kernel/rootfs will be replaced.\n");
-    arm(card, 0); /* Refuse unavailable/unknown MTD before publishing the recovery directory. */
+    arm(card, 0, do_reboot); /* Refuse unavailable/unknown MTD before publishing the recovery directory. */
     if (!f && rename(payload, final))
         fail("publish recovery-update");
     syncdir(release);
     syncdir(card);
-    arm(card, 1);
+    arm(card, 1, do_reboot);
     return 0;
 }
