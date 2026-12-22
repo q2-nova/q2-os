@@ -299,6 +299,8 @@ def main():
     for source, dest in [
         (ROOT / 'os/platform/usb-auto-events.c', root / 'usr/sbin/q2-usb-auto-events'),
         (HERE / 'ubi-attach.c', root / 'sbin/q2-ubi-attach'),
+        (HERE / 'readahead.c', root / 'sbin/q2-readahead'),
+        (HERE / 'clock-init.c', root / 'sbin/q2-clock-init'),
         (HW / 'update/q2-hw-update.c', root / 'sbin/q2-hw-update'),
         (HW / 'init-splash.c', root / 'sbin/q2-init-splash'),
         (ROOT / 'os/probes/player-supervisor.c', root / 'usr/sbin/q2-player-supervisor'),

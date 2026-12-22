@@ -241,6 +241,17 @@ echo "ready=$Q2ND_SD_READY" >> "$FIXTURE/events"
 mounted() { echo '/dev/foreign ext4'; }
 media_setup
 ''',False)
+    def test_mounted_helper_succeeds_under_set_eu_when_last_entry_differs(self):
+        (self.root/'proc/mounts').write_text(
+            '/dev/mmcblk0p1 /mnt/mmc exfat rw 0 0\n'
+            'tmpfs /run tmpfs rw 0 0\n'
+        )
+        out=self.run_shell('set -eu\n'+self.source('service')+'''
+got=$(mounted /mnt/mmc)
+missing=$(mounted /nonexistent)
+printf 'got=%s|missing=%s\n' "$got" "$missing"
+''')
+        self.assertEqual(out.strip(),'got=/dev/mmcblk0p1 exfat|missing=')
     def service_script(self,fail=False):
         player=self.root/'player'
         if fail:player.write_text('#!/bin/sh\nif [ "${1:-}" = --telemetry-process-exit ]; then exit 3; fi\necho player-start >> "$FIXTURE/events"\nexit 7\n')

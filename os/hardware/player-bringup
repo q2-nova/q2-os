@@ -29,7 +29,11 @@ finish() {
             [ "$status" -ne 0 ] || status=1
         fi
     fi
-    dmesg > /run/log/player-bringup-dmesg || :
+    if [ "$status" -eq 0 ]; then
+        (dmesg > /run/log/player-bringup-dmesg || :) &
+    else
+        dmesg > /run/log/player-bringup-dmesg || :
+    fi
     exit "$status"
 }
 trap finish EXIT
@@ -40,6 +44,8 @@ bootmark() {
     read -r uptime idle < /proc/uptime || return 0
     echo "$uptime $1" >> /run/q2/boot-times || :
 }
+mark_module_begin() { bootmark "module-$1-begin"; }
+mark_module_complete() { bootmark "module-$1-complete"; }
 
 fail() { echo "$*" | tee -a "$log" >&2; exit 1; }
 load() {
@@ -76,7 +82,52 @@ audio_ready() {
     grep -q 'Shanling Q2' /proc/asound/cards
 }
 
+wait_for_path() {
+    target=$1 limit=${2:-300} n=0
+    while [ ! -e "$target" ]; do
+        [ "$n" -lt "$limit" ] || return 1
+        sleep 0.01
+        n=$((n + 1))
+    done
+}
+
+wait_for_audio() {
+    n=0
+    while ! audio_ready; do
+        [ "$n" -lt 400 ] || return 1
+        sleep 0.01
+        n=$((n + 1))
+    done
+}
+
+wait_for_inputs() {
+    n=0
+    while [ "$n" -lt 300 ]; do
+        wheel_ready=false
+        clicker_ready=false
+        for name in /sys/class/input/input*/name; do
+            [ -f "$name" ] || continue
+            IFS= read -r input_name < "$name" || continue
+            case "$input_name" in
+                hyn_sliderbar) wheel_ready=true ;;
+                pwm-beeper) clicker_ready=true ;;
+            esac
+            if "$wheel_ready" && "$clicker_ready"; then return 0; fi
+        done
+        sleep 0.01
+        n=$((n + 1))
+    done
+    return 1
+}
+
 audio_bringup() {
+    if [ -d /sys/bus/platform/drivers/shanling-q2-audio ] && [ -d /sys/bus/i2c/drivers/cs43130 ]; then
+        mark_module_begin snd-soc-cs43130
+        wait_for_audio || fail 'Not all four codecs and the sound card bound; inspect the saved dmesg.'
+        mark_module_complete snd-soc-cs43130
+        : > /run/q2/audio-ready
+        return 0
+    fi
     load shanling-q2
     [ -L /sys/bus/platform/drivers/shanling-q2-audio/sound ] ||
         fail 'Machine probe did not bind; codec power-up was not attempted.'
@@ -88,11 +139,16 @@ audio_bringup() {
     : > /run/q2/audio-ready
 }
 
+builtin_drivers=0
+if [ -d /sys/bus/platform/drivers/ingenic-x2000-dpu ] && [ -d /sys/bus/platform/drivers/shanling-q2-audio ]; then
+    builtin_drivers=1
+fi
+
 need_audio=1
 if [ -e /run/q2/audio-ready ]; then
     audio_ready || fail 'Audio no longer matches its ready marker; inspect the devices before retrying.'
     need_audio=0
-else
+elif [ "$builtin_drivers" = 0 ]; then
     # A module can load successfully while all device probes are deferred.
     # Refuse to hide an earlier codec-first or partially completed attempt.
     [ ! -d /sys/module/snd_soc_cs43130 ] ||
@@ -115,8 +171,16 @@ if [ "$scope" = all ]; then
     clicker_driver=$(clicker_module /sys/firmware/devicetree/base/clicker/compatible)
     # Only panel dependencies precede the splash. Audio, wheel, gauge, RTC and
     # clicker follow immediately after the splash lights the screen.
-    load_group display pwm-ingenic-x2000 pwm_bl panel-shanling-q2 ingenic-x2000-dsi ingenic-x2000-dpu
-    [ -c /dev/dri/card0 ] || fail 'Display DRM device is absent.'
+    if [ "$builtin_drivers" = 1 ]; then
+        mark_module_begin display
+        wait_for_path /dev/dri/card0 300 || fail 'Display DRM device is absent.'
+        wait_for_path /dev/fb0 300 || fail 'Display framebuffer device is absent.'
+        wait_for_path /sys/class/backlight/backlight 100 || fail 'Display backlight device is absent.'
+        mark_module_complete display
+    else
+        load_group display pwm-ingenic-x2000 pwm_bl panel-shanling-q2 ingenic-x2000-dsi ingenic-x2000-dpu
+        [ -c /dev/dri/card0 ] || fail 'Display DRM device is absent.'
+    fi
     # Draw before the audio fork/join, state, network or player startup. Failure
     # is nonfatal: preserve normal display admission and record no success marker.
     # No second display owner persists; fbdev yields to the normal KMS player.
@@ -130,35 +194,52 @@ if [ "$scope" = all ]; then
         fi
     fi
     : > /run/q2/init-splash-attempted
-    if [ "$need_audio" = 1 ]; then
-        (trap - EXIT HUP INT TERM; audio_bringup) &
-        audio_pid=$!
-    fi
-    load_group peripherals shanling-q2-wheel cw2015_battery rtc-jz4740 "$clicker_driver"
-    [ -d /sys/class/backlight/backlight ] || fail 'Display backlight device is absent.'
-    [ -d /sys/class/power_supply/cw2015-battery ] || fail 'Battery gauge device is absent.'
-    [ -d /sys/class/rtc/rtc0 ] || fail 'RTC device is absent.'
-    wheel_ready=false
-    clicker_ready=false
-    for name in /sys/class/input/input*/name; do
-        [ -f "$name" ] || continue
-        IFS= read -r input_name < "$name" || continue
-        case "$input_name" in
-            hyn_sliderbar) wheel_ready=true ;;
-            pwm-beeper) clicker_ready=true ;;
-        esac
-        if "$wheel_ready" && "$clicker_ready"; then break; fi
-    done
-    "$wheel_ready" || fail 'Wheel input device is absent.'
-    "$clicker_ready" || fail 'Clicker input device is absent.'
-    if [ "$clicker_driver" = snd-x2000-pwm-audio ]; then
-        grep -q 'Clicker' /proc/asound/cards || fail 'Clicker PCM card is absent.'
-    fi
-    if [ -n "$audio_pid" ]; then
-        audio_status=0
-        wait "$audio_pid" || audio_status=$?
-        audio_pid=
-        [ "$audio_status" = 0 ] || fail 'Audio bring-up failed; player admission withheld.'
+    if [ "$builtin_drivers" = 1 ]; then
+        wait_for_path /sys/class/power_supply/axp20x-battery 200 ||
+            fail 'PMIC battery driver did not bind; codec power-up was not attempted.'
+        wait_for_path /sys/class/power_supply/cw2015-battery 200 || fail 'Battery gauge device is absent.'
+        wait_for_path /sys/class/rtc/rtc0 200 || fail 'RTC device is absent.'
+        wait_for_inputs || {
+            "$wheel_ready" || fail 'Wheel input device is absent.'
+            fail 'Clicker input device is absent.'
+        }
+        if [ "$clicker_driver" = snd-x2000-pwm-audio ]; then
+            grep -q 'Clicker' /proc/asound/cards || fail 'Clicker PCM card is absent.'
+        fi
+        if [ "$need_audio" = 1 ]; then
+            audio_bringup
+        fi
+    else
+        if [ "$need_audio" = 1 ]; then
+            (trap - EXIT HUP INT TERM; audio_bringup) &
+            audio_pid=$!
+        fi
+        load_group peripherals shanling-q2-wheel cw2015_battery rtc-jz4740 "$clicker_driver"
+        [ -d /sys/class/backlight/backlight ] || fail 'Display backlight device is absent.'
+        [ -d /sys/class/power_supply/cw2015-battery ] || fail 'Battery gauge device is absent.'
+        [ -d /sys/class/rtc/rtc0 ] || fail 'RTC device is absent.'
+        wheel_ready=false
+        clicker_ready=false
+        for name in /sys/class/input/input*/name; do
+            [ -f "$name" ] || continue
+            IFS= read -r input_name < "$name" || continue
+            case "$input_name" in
+                hyn_sliderbar) wheel_ready=true ;;
+                pwm-beeper) clicker_ready=true ;;
+            esac
+            if "$wheel_ready" && "$clicker_ready"; then break; fi
+        done
+        "$wheel_ready" || fail 'Wheel input device is absent.'
+        "$clicker_ready" || fail 'Clicker input device is absent.'
+        if [ "$clicker_driver" = snd-x2000-pwm-audio ]; then
+            grep -q 'Clicker' /proc/asound/cards || fail 'Clicker PCM card is absent.'
+        fi
+        if [ -n "$audio_pid" ]; then
+            audio_status=0
+            wait "$audio_pid" || audio_status=$?
+            audio_pid=
+            [ "$audio_status" = 0 ] || fail 'Audio bring-up failed; player admission withheld.'
+        fi
     fi
     : > /run/q2/peripherals-ready
 elif [ "$need_audio" = 1 ]; then

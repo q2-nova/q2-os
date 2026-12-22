@@ -11,15 +11,21 @@ stage() {
     # The launcher has had its one initial chance to mount the physical card.
     # Stay independent of a card writable enough for the player's media cache.
     [ ! -s /root/.ssh/authorized_keys ] || return 0
-    [ "$(cat /run/q2/state-status 2>/dev/null)" = ready ] || return 0
+    IFS= read -r _st < /run/q2/state-status 2>/dev/null || _st=
+    [ "$_st" = ready ] || return 0
+    [ ! -L "$key" ] && [ -f "$key" ] && [ -s "$key" ] || return 0
     [ -b /dev/mmcblk0p1 ] || return 0
     case "$(readlink -f /sys/class/block/mmcblk0/device 2>/dev/null)" in
         */13490000.mmc/*) ;;
         *) return 0 ;;
     esac
-    awk '$1 == "/dev/mmcblk0p1" && $2 == "/mnt/mmc" && ($3 == "vfat" || $3 == "exfat") { found=1 }
-         END { exit !found }' /proc/mounts || return 0
-    [ ! -L "$key" ] && [ -f "$key" ] && [ -s "$key" ] || return 0
+    _found=0
+    while read -r _dev _mnt _fs _rest; do
+        if [ "$_dev" = /dev/mmcblk0p1 ] && [ "$_mnt" = /mnt/mmc ] && { [ "$_fs" = vfat ] || [ "$_fs" = exfat ]; }; then
+            _found=1; break
+        fi
+    done < /proc/mounts
+    [ "$_found" = 1 ] || return 0
     mkdir -m 700 "$runtime"
     head -c 65537 "$key" > "$runtime/card-input"
     [ "$(wc -c < "$runtime/card-input")" -le 65536 ] || return 0

@@ -15,13 +15,26 @@ STATE_STATUS=/run/q2/state-status
 WPA=/usr/sbin/wpa_supplicant
 umask 077
 fail() { echo "q2-wifi: $*" >&2; exit 1; }
+_bm_size=
 bootmark() {
     [ -d "$RUN" ] || return 0
-    [ ! -L "$RUN/boot-times" ] && { [ ! -e "$RUN/boot-times" ] || { [ -f "$RUN/boot-times" ] && [ "$(wc -c < "$RUN/boot-times")" -lt 65408 ]; }; } || return 0
+    file=$RUN/boot-times
+    [ ! -L "$file" ] || return 0
+    if [ -e "$file" ]; then
+        [ -f "$file" ] || return 0
+        if [ -z "$_bm_size" ]; then
+            _bm_size=$(wc -c < "$file") || return 0
+        fi
+        [ "$_bm_size" -lt 65408 ] || return 0
+    else
+        _bm_size=0
+    fi
     read -r uptime idle < "$UPTIME" || return 0
     case "$uptime" in *.*) ;; *) return 0 ;; esac
     case "${uptime%.*}:${uptime#*.}" in *[!0-9:]*|:*|*:) return 0 ;; esac
-    printf '%s %s\n' "$uptime" "$1" >> "$RUN/boot-times" 2>/dev/null || :
+    _bm_line="$uptime $1"
+    printf '%s\n' "$_bm_line" >> "$file" 2>/dev/null || return 0
+    _bm_size=$((_bm_size + ${#_bm_line} + 1))
 }
 owned_pid() {
     file=$1 expected=$2
@@ -99,9 +112,25 @@ record_channel() {
     elif [ "$ch" -ge 32 ] && [ "$ch" -le 177 ]; then freq=$((5000 + 5 * ch))
     else return 0; fi
     printf '%s\n' "$freq" > "$RUN/last-freq"
+    # Persist the integer frequency across cold boots (write-on-change only,
+    # no SSID/BSSID/credentials) so cold boot skips the 4.3 s full-band scan.
+    if [ -d "$STATE" ] && [ -w "$STATE" ] && [ ! -L "$STATE/last-freq" ]; then
+        prev=$(cat "$STATE/last-freq" 2>/dev/null || :)
+        if [ "$prev" != "$freq" ]; then
+            printf '%s\n' "$freq" > "$STATE/last-freq.new" 2>/dev/null &&
+                mv -f "$STATE/last-freq.new" "$STATE/last-freq" 2>/dev/null ||
+                rm -f "$STATE/last-freq.new" 2>/dev/null || :
+        fi
+    fi
 }
 initial_overlay() {
-    freq=$(cat "$RUN/last-freq" 2>/dev/null) || return 1
+    if [ -r "$RUN/last-freq" ]; then
+        IFS= read -r freq < "$RUN/last-freq" || return 1
+    elif [ -r "$STATE/last-freq" ]; then
+        IFS= read -r freq < "$STATE/last-freq" || return 1
+    else
+        return 1
+    fi
     case "$freq" in ''|*[!0-9]*) return 1 ;; esac
     [ "$freq" -ge 2412 ] && [ "$freq" -le 5885 ] || return 1
     printf 'initial_freq_list=%s\n' "$freq" > "$RUN/initial.conf"
@@ -110,7 +139,12 @@ prepare_interface() {
     power_on
     if [ ! -d "$SYS/class/net/$IFACE" ]; then
         bootmark wlan-module-begin
-        modprobe 8733bs
+        IFS= read -r _krel < "$PROC/sys/kernel/osrelease" 2>/dev/null || _krel=$(uname -r)
+        if [ "$SYS" = /sys ] && [ -f "/lib/modules/$_krel/extra/8733bs.ko" ]; then
+            insmod "/lib/modules/$_krel/extra/8733bs.ko" 2>/dev/null || modprobe 8733bs
+        else
+            modprobe 8733bs
+        fi
         bootmark wlan-module-returned
         # Compatibility with kernels predating the Q2 power-sequence provider:
         # if MSC1 scanned before board bring-up enabled the combo rails, reprobe
@@ -135,7 +169,8 @@ prepare_interface() {
     bootmark wlan-interface-ready
 }
 up() {
-    [ "$(cat "$STATE_STATUS")" = ready ] || fail 'internal state is unavailable'
+    IFS= read -r _st < "$STATE_STATUS" 2>/dev/null || _st=
+    [ "$_st" = ready ] || fail 'internal state is unavailable'
     had_wpa_pid=0
     [ ! -f "$RUN/wpa.pid" ] || had_wpa_pid=1
     if owned_pid "$RUN/wpa.pid" wpa_supplicant; then return; fi
@@ -143,7 +178,7 @@ up() {
         rm -f "$CTRL/$IFACE"
     fi
     [ ! -S "$CTRL/$IFACE" ] || fail 'unowned supplicant control socket; refusing to replace it'
-    mkdir -p "$STATE"
+    [ -d "$STATE" ] || mkdir -p "$STATE"
     if [ ! -e "$STATE/wpa.conf" ]; then
         printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n' > "$STATE/wpa.conf.new"
         chmod 600 "$STATE/wpa.conf.new"
@@ -155,7 +190,13 @@ up() {
     prepare_interface
     bootmark wlan-supplicant-begin
     # A SAVE_CONFIG may have copied the overlay's value into the saved file.
-    if grep -q '^initial_freq_list=' "$STATE/wpa.conf" 2>/dev/null; then
+    _has_init_freq=0
+    if [ -r "$STATE/wpa.conf" ]; then
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            case "$_line" in initial_freq_list=*) _has_init_freq=1; break ;; esac
+        done < "$STATE/wpa.conf"
+    fi
+    if [ "$_has_init_freq" = 1 ]; then
         sed '/^initial_freq_list=/d' "$STATE/wpa.conf" > "$STATE/wpa.conf.new"
         chmod 600 "$STATE/wpa.conf.new"
         sync
@@ -173,7 +214,7 @@ up() {
     # does, or the next `up` (the player's, after root-init's) finds an
     # unowned control socket and fails.
     n=0
-    while [ ! -s "$RUN/wpa.pid" ] && [ "$n" -lt 150 ]; do sleep 0.02; n=$((n+1)); done
+    while [ ! -s "$RUN/wpa.pid" ] && [ "$n" -lt 300 ]; do sleep 0.01; n=$((n+1)); done
     bootmark wlan-supplicant-started
 }
 dhcp() {
@@ -207,7 +248,7 @@ down() {
     power_off
 }
 main() {
-    mkdir -p "$RUN" "$CTRL" "$LOG"
+    [ -d "$RUN" ] && [ -d "$CTRL" ] && [ -d "$LOG" ] || mkdir -p "$RUN" "$CTRL" "$LOG"
     [ "$#" = 1 ] || fail 'usage: wifi up|dhcp|renew|down'
     case "$1" in up|dhcp|renew|down) ;; *) fail 'unknown action' ;; esac
     n=0

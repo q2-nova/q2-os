@@ -18,21 +18,40 @@ LOG=/run/log
 SD_MOUNT=/mnt/mmc
 SD_DEV=/dev/mmcblk0p1
 # FAT32 cards: fat/vfat ship as modules outside modules.dep (insmod by path).
-FAT_MODULES=/lib/modules/$(uname -r)/kernel/fs/fat
+IFS= read -r _krel < "$PROC/sys/kernel/osrelease" 2>/dev/null || _krel=$(uname -r)
+FAT_MODULES=/lib/modules/$_krel/kernel/fs/fat
 RAM_MEDIA=/run/q2-media
 STATUS_CONTROL=/usr/sbin/q2-usb-status-control
 SAFE_POWEROFF=/sbin/q2-safe-poweroff
 umask 077
 fail() { echo "q2-installed-services: $*" >&2; exit 1; }
+_bm_size=
 bootmark() {
     file=$RUN/service-boot-times
-    [ ! -L "$file" ] && { [ ! -e "$file" ] || { [ -f "$file" ] && [ "$(wc -c < "$file")" -lt 65408 ]; }; } || return 0
+    [ ! -L "$file" ] || return 0
+    if [ -e "$file" ]; then
+        [ -f "$file" ] || return 0
+        if [ -z "$_bm_size" ]; then
+            _bm_size=$(wc -c < "$file") || return 0
+        fi
+        [ "$_bm_size" -lt 65408 ] || return 0
+    else
+        _bm_size=0
+    fi
     read -r uptime idle < "$PROC/uptime" || return 0
     case "$uptime" in *.*) ;; *) return 0 ;; esac
     case "${uptime%.*}:${uptime#*.}" in *[!0-9:]*|:*|*:) return 0 ;; esac
-    printf '%s %s\n' "$uptime" "$1" >> "$file" 2>/dev/null || :
+    _bm_line="$uptime $1"
+    printf '%s\n' "$_bm_line" >> "$file" 2>/dev/null || return 0
+    _bm_size=$((_bm_size + ${#_bm_line} + 1))
 }
-mounted() { awk -v target="$1" '$2 == target { print $1 " " $3 }' "$PROC/mounts"; }
+mounted() {
+    while read -r _dev _mnt _fs _rest; do
+        if [ "$_mnt" = "$1" ]; then
+            printf '%s %s\n' "$_dev" "$_fs"
+        fi
+    done < "$PROC/mounts"
+}
 mount_card() {
     mount -t exfat -o nosuid,nodev,noexec "$SD_DEV" "$SD_MOUNT" 2>/dev/null && return 0
     for module in fat vfat; do
@@ -43,20 +62,23 @@ mount_card() {
 media_setup() {
     export Q2ND_SD_READY=0
     export Q2ND_LEGACY_MEDIA=0
-    mkdir -p "$SD_MOUNT" "$RAM_MEDIA" "$LOG"
+    [ -d "$SD_MOUNT" ] && [ -d "$RAM_MEDIA" ] && [ -d "$LOG" ] || mkdir -p "$SD_MOUNT" "$RAM_MEDIA" "$LOG"
     card=$(readlink -f "$SYS/class/block/mmcblk0/device" 2>/dev/null || :)
     case "$card" in */13490000.mmc/*)
         if [ -b "$SD_DEV" ]; then
-            if [ -z "$(mounted "$SD_MOUNT")" ]; then
+            card_mount=$(mounted "$SD_MOUNT")
+            if [ -z "$card_mount" ]; then
                 mount_card
+                card_mount=$(mounted "$SD_MOUNT")
             fi
-            case "$(mounted "$SD_MOUNT")" in "$SD_DEV exfat"|"$SD_DEV vfat") card_fs=ok ;; *) card_fs= ;; esac
+            case "$card_mount" in "$SD_DEV exfat"|"$SD_DEV vfat") card_fs=ok ;; *) card_fs= ;; esac
             if [ "$card_fs" = ok ]; then
-                if mkdir -p "$SD_MOUNT/Q2Mainline/media"; then
+                if [ -d "$SD_MOUNT/Q2Mainline/media" ] || mkdir -p "$SD_MOUNT/Q2Mainline/media"; then
                     export Q2ND_SD_READY=1
                     marker=$SD_MOUNT/Q2Mainline/legacy-media-v1
-                    if [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = Q2Navidrome ]; then
-                        export Q2ND_LEGACY_MEDIA=1
+                    if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+                        IFS= read -r marker_val < "$marker" 2>/dev/null || marker_val=
+                        [ "$marker_val" != Q2Navidrome ] || export Q2ND_LEGACY_MEDIA=1
                     fi
                 fi
             fi
@@ -107,14 +129,23 @@ stop_service() {
     bootmark service-stop-launcher-returned
 }
 usb_local() {
-    [ ! -d "$USB_SESSION" ] || [ "$(cat "$USB_SESSION/phase" 2>/dev/null)" = local-ready ]
+    if [ ! -d "$USB_SESSION" ]; then return 0; fi
+    IFS= read -r _phase < "$USB_SESSION/phase" 2>/dev/null || _phase=
+    [ "$_phase" = local-ready ]
 }
 # Capture only kernel numeric process incarnation, not command text. Sampling
 # may lose an immediately exiting child; absent identity is an explicit skip.
 player_start_ticks() {
     case "$1" in ''|*[!0-9]*) return 1 ;; esac
     [ -r "$PROC/$1/stat" ] || return 1
-    awk '{ sub(/^.*\) /, ""); if (NF >= 20 && $20 ~ /^[0-9]+$/ && $20 != "0") print $20; else exit 1 }' "$PROC/$1/stat"
+    IFS= read -r _stat < "$PROC/$1/stat" || return 1
+    _rest=${_stat##*') '}
+    [ "$_rest" != "$_stat" ] || return 1
+    set -- $_rest
+    [ "$#" -ge 20 ] || return 1
+    shift 19
+    case "$1" in ''|0|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$1"
 }
 record_player_exit() {
     case "${player_start:-}" in ''|*[!0-9]*) echo Q2_TELEMETRY_PROCESS_EXIT_SKIPPED; return 0 ;; esac
@@ -131,6 +162,21 @@ record_player_exit() {
 select_player() {
     [ -x "$APP_UPDATE" ] || return 0
     PLAYER=/usr/bin/q2nd
+    # Fast path for the common immutable-builtin boot: avoids forking the
+    # 348-line q2-app-update shell script when no staged/active app image exists.
+    if [ "$APP_UPDATE" = /usr/sbin/q2-app-update ] &&
+        [ -d /state ] && [ ! -L /state ] && [ ! -L /state/app-updates ] && [ ! -L "$RUN" ] &&
+        [ -f /etc/q2-os-release.json ] && [ ! -L /etc/q2-os-release.json ] &&
+        [ ! -e /state/app-updates/state ] && [ ! -L /state/app-updates/state ] &&
+        [ ! -d /run/q2-app ] && [ ! -L /run/q2-app ] &&
+        [ ! -e "$RUN/app-trial" ] && [ ! -e "$RUN/app-update.lock" ]; then
+        bootmark app-prepare-begin
+        rm -f "$RUN/app-build"
+        printf '%s\n' /usr/bin/q2nd > "$RUN/app-player"
+        printf '%s\n' builtin > "$RUN/app-image"
+        bootmark app-prepare-complete
+        return 0
+    fi
     # The running launcher owns this marker only during image preparation.
     printf '%s\n' "$$" > "$RUN/app-preparing"
     bootmark app-prepare-begin
@@ -145,7 +191,7 @@ select_player() {
     case "$PLAYER" in /usr/bin/q2nd|/run/q2-app/q2nd) ;; *) fail 'invalid app selection';; esac
 }
 run_service() {
-    mkdir -p "$RUN" "$LOG"
+    [ -d "$RUN" ] && [ -d "$LOG" ] || mkdir -p "$RUN" "$LOG"
     [ ! -e "$RUN/start-held" ] || fail 'player startup held for setup; resume explicitly'
     mkdir "$RUN/launcher.lock" 2>/dev/null || fail 'player launcher is already active or its lock requires recovery'
     player=
@@ -184,9 +230,20 @@ run_service() {
     trap 'stop_reason=commanded-stop; exit 0' HUP INT TERM
     echo $$ > "$RUN/launcher.pid"
     [ ! -e "$RUN/start-held" ] || fail 'player startup held for setup; resume explicitly'
-    [ "$(cat "$STATE_STATUS" 2>/dev/null)" = ready ] || fail 'internal state unavailable; diagnostics remain active'
+    IFS= read -r _st < "$STATE_STATUS" 2>/dev/null || _st=
+    [ "$_st" = ready ] || fail 'internal state unavailable; diagnostics remain active'
     usb_local || fail 'USB storage handoff is active'
-    mkdir -p "$STATE_ROOT/app" "$STATE_ROOT/network" "$STATE_ROOT/Q2Navidrome"
+    [ -d "$STATE_ROOT/app" ] && [ -d "$STATE_ROOT/network" ] && [ -d "$STATE_ROOT/Q2Navidrome" ] ||
+        mkdir -p "$STATE_ROOT/app" "$STATE_ROOT/network" "$STATE_ROOT/Q2Navidrome"
+    # Start supervisor in parallel with media_setup: neither accesses /mnt/mmc,
+    # and the supervisor must finish binding health.sock before player launch.
+    # Defer zram/memory-guard setup slightly so mkswap/swapon does not contend
+    # with initial player launch or early Wi-Fi bring-up while >90 MiB is free.
+    if [ -x "$MEMORY_GUARD" ]; then
+        (sleep 6; "$MEMORY_GUARD" start) >/dev/null 2>&1 &
+    fi
+    "$SUPERVISOR" start &
+    sup_pid=$!
     bootmark media-setup-begin
     media_setup
     bootmark media-setup-complete
@@ -199,23 +256,36 @@ run_service() {
     if [ -s /run/q2/usb-status.pid ]; then
         [ -x "$control" ] && "$control" stop || fail 'USB status display could not release ownership'
     fi
-    # Thrash guard before the supervisor and the player (q2-factory projects/kernel/STATUS.md, KRN-001);
-    # it stays running across player restarts and starts once per boot.
-    [ ! -x "$MEMORY_GUARD" ] || "$MEMORY_GUARD" start || :
-    "$SUPERVISOR" start || fail 'supervision unavailable'
+    # Overlap the builtin player selection fast-path with supervisor startup
+    # when no staged app image exists, avoiding 60 ms serial work after wait.
+    preselected=0
+    if [ "$APP_UPDATE" = /usr/sbin/q2-app-update ] &&
+        [ -d /state ] && [ ! -L /state ] && [ ! -L /state/app-updates ] && [ ! -L "$RUN" ] &&
+        [ -f /etc/q2-os-release.json ] && [ ! -L /etc/q2-os-release.json ] &&
+        [ ! -e /state/app-updates/state ] && [ ! -L /state/app-updates/state ] &&
+        [ ! -d /run/q2-app ] && [ ! -L /run/q2-app ] &&
+        [ ! -e "$RUN/app-trial" ] && [ ! -e "$RUN/app-update.lock" ]; then
+        select_player
+        preselected=1
+    fi
+    wait "$sup_pid" || fail 'supervision unavailable'
     [ ! -e "$RUN/rescue" ] || fail 'supervisor entered rescue'
     : > "$RUN/service.started"
     failures=0
     while [ "$failures" -lt 3 ]; do
-        select_player
+        if [ "$preselected" = 1 ]; then
+            preselected=0
+        else
+            select_player
+        fi
         bootmark player-launch-requested
-        run_start=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
+        IFS=. read -r run_start _ < "$PROC/uptime" 2>/dev/null || run_start=0
         "$PLAYER" --mainline --data "$STATE_ROOT/Q2Navidrome" >> "$LOG/player.log" 2>&1 &
         player=$!
         player_start=$(player_start_ticks "$player" 2>/dev/null) || player_start=
         echo "$player" > "$RUN/player.pid"
         if wait "$player"; then code=0; else code=$?; fi
-        run_end=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
+        IFS=. read -r run_end _ < "$PROC/uptime" 2>/dev/null || run_end=0
         record_player_exit "$code" unexpected-exit
         player=
         [ ! -x "$APP_UPDATE" ] || "$APP_UPDATE" failed || fail 'trial rollback failed'
@@ -253,7 +323,7 @@ run_service() {
 # Serialise the complete parent start handshake against stop/hold/resume.
 # launcher.pid alone cannot represent a child that has not published it yet.
 control_lock() {
-    mkdir -p "$RUN" "$LOG"
+    [ -d "$RUN" ] && [ -d "$LOG" ] || mkdir -p "$RUN" "$LOG"
     n=0
     while ! mkdir "$RUN/control.lock" 2>/dev/null; do
         [ "$n" -lt 300 ] || fail 'another service control operation is active or stale'
@@ -263,7 +333,7 @@ control_lock() {
     trap 'exit 1' HUP INT TERM
 }
 start_service() {
-    mkdir -p "$RUN" "$LOG"
+    [ -d "$RUN" ] && [ -d "$LOG" ] || mkdir -p "$RUN" "$LOG"
     [ ! -e "$RUN/start-held" ] || fail 'player startup held for setup; resume explicitly'
     if [ -s "$RUN/launcher.pid" ] && kill -0 "$(cat "$RUN/launcher.pid")" 2>/dev/null; then return; fi
     usb_local || fail 'USB storage handoff is active'

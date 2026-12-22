@@ -35,8 +35,8 @@ CONFIG_BACKEND=file
 CONFIG_TLS=internal
 CONFIG_INTERNAL_LIBTOMMATH=y
 CONFIG_INTERNAL_LIBTOMMATH_FAST=y
-CFLAGS += -Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi -I/wifi/sysroot/usr/include/libnl3
-LDFLAGS += -Wl,-z,noexecstack
+CFLAGS += -Os -ffunction-sections -fdata-sections -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi -I/wifi/sysroot/usr/include/libnl3
+LDFLAGS += -Wl,-z,noexecstack -Wl,--gc-sections
 LIBS += -L/wifi/sysroot/usr/lib -lm
 '''
     if wpa3:
@@ -80,20 +80,29 @@ def main():
         subprocess.run(['podman', 'run', '--rm', '--network', 'none', '--security-opt', 'label=disable',
             '-v', f'{out}:/wifi', '-v', f'{a.buildroot_output.resolve()}:/br:ro', '-w', '/wifi/' + cwd,
             'q2-os-build', *args], check=True)
-    engine('libnl-3.12.0', ['sh', '-ec', '''export PATH=/br/host/bin:$PATH
-CC=mipsel-buildroot-linux-gnu-gcc CFLAGS="-Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi" LDFLAGS="-Wl,-z,noexecstack" ./configure --host=mipsel-buildroot-linux-gnu --prefix=/usr --disable-cli --disable-pthreads --disable-shared --enable-static
-make -j4
+    jobs = __import__('os').environ.get('Q2_BUILD_JOBS', '4')
+    engine('libnl-3.12.0', ['sh', '-ec', f'''export PATH=/br/host/bin:$PATH
+CC=mipsel-buildroot-linux-gnu-gcc CFLAGS="-Os -ffunction-sections -fdata-sections -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi" LDFLAGS="-Wl,-z,noexecstack" ./configure --host=mipsel-buildroot-linux-gnu --prefix=/usr --disable-cli --disable-pthreads --disable-shared --enable-static
+make -j{jobs}
 make DESTDIR=/wifi/sysroot install'''])
     if a.wpa3:
-        engine('openssl-3.6.5', ['sh', '-ec', '''export PATH=/br/host/bin:$PATH
-./Configure linux-generic32 --cross-compile-prefix=mipsel-buildroot-linux-gnu- --prefix=/usr --libdir=lib \
- no-asm no-shared no-tests no-apps no-module no-engine no-dso no-legacy -Os -DOPENSSL_SMALL_FOOTPRINT -DBROKEN_CLANG_ATOMICS \
+        engine('openssl-3.6.5', ['sh', '-ec', f'''export PATH=/br/host/bin:$PATH
+./Configure linux-generic32 --cross-compile-prefix=mipsel-buildroot-linux-gnu- --prefix=/usr --libdir=lib \\
+ no-asm no-shared no-tests no-apps no-module no-engine no-dso no-legacy \\
+ no-aria no-bf no-blake2 no-camellia no-cast no-chacha no-cms no-comp no-ct \\
+ no-dsa no-gost no-idea no-md2 no-mdc2 no-ocsp no-poly1305 \\
+ no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-seed no-siphash no-siv \\
+ no-sm2 no-sm3 no-sm4 no-srp no-srtp no-ts no-whirlpool \\
+ no-dtls no-dtls1 no-dtls1_2 no-ssl3 no-tls1 no-tls1_1 no-nextprotoneg \\
+ no-psk no-rfc3779 no-ui-console no-async no-autoerrinit no-err no-filenames \\
+ no-http no-quic no-cmp no-ml-dsa no-ml-kem no-slh-dsa no-lms no-ec2m no-argon2 \\
+ -Os -ffunction-sections -fdata-sections -fvisibility=hidden -DOPENSSL_SMALL_FOOTPRINT -DBROKEN_CLANG_ATOMICS \\
  -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -D_FORTIFY_SOURCE=1 -ffile-prefix-map=/wifi=/q2-wifi
-make -j4 build_libs
+make -j{jobs} build_libs
 make DESTDIR=/wifi/sysroot install_dev'''])
     wpa = out / 'wpa_supplicant-2.12/wpa_supplicant'
     (wpa / '.config').write_text(supplicant_config(a.wpa3))
-    engine('wpa_supplicant-2.12/wpa_supplicant', ['make', '-j4', 'CC=/br/host/bin/mipsel-buildroot-linux-gnu-gcc',
+    engine('wpa_supplicant-2.12/wpa_supplicant', ['make', f'-j{jobs}', 'CC=/br/host/bin/mipsel-buildroot-linux-gnu-gcc',
         'PKG_CONFIG=/br/host/bin/pkg-config', 'wpa_supplicant', 'wpa_cli'])
     (out / 'bin').mkdir(exist_ok=True)
     for name in ('wpa_supplicant', 'wpa_cli'):

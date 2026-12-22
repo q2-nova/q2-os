@@ -5,13 +5,25 @@ loopback_setup() {
     # errors. Local Tailscale proxies require this before any app/network worker.
     ifconfig lo 127.0.0.1 netmask 255.0.0.0 up
 }
+_bm_size=
 bootmark() {
     file=/run/q2/boot-times
-    [ ! -L "$file" ] && { [ ! -e "$file" ] || { [ -f "$file" ] && [ "$(wc -c < "$file")" -lt 65408 ]; }; } || return 0
+    [ ! -L "$file" ] || return 0
+    if [ -e "$file" ]; then
+        [ -f "$file" ] || return 0
+        if [ -z "$_bm_size" ]; then
+            _bm_size=$(wc -c < "$file") || return 0
+        fi
+        [ "$_bm_size" -lt 65408 ] || return 0
+    else
+        _bm_size=0
+    fi
     read -r uptime idle 2>/dev/null < /proc/uptime || return 0
     case "$uptime" in *.*) ;; *) return 0 ;; esac
     case "${uptime%.*}:${uptime#*.}" in *[!0-9:]*|:*|*:) return 0 ;; esac
-    printf '%s %s\n' "$uptime" "$1" >> "$file" 2>/dev/null || :
+    _bm_line="$uptime $1"
+    printf '%s\n' "$_bm_line" >> "$file" 2>/dev/null || return 0
+    _bm_size=$((_bm_size + ${#_bm_line} + 1))
 }
 # Explicit generated mutable-userdata context, admitted before first player.
 # Missing marker is a production no-op; no owner settings are opened/merged.
@@ -41,6 +53,10 @@ telemetry_fixture_setup() {
     [ ! -e "$overlay" ] && [ ! -L "$overlay" ] || return 1
     (set -C; cat "$fixture/overlay.toml" > "$overlay") || return 1
     chmod 600 "$overlay"
+}
+state_is_ready() {
+    IFS= read -r _s < /run/q2/state-status 2>/dev/null || return 1
+    [ "$_s" = ready ]
 }
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 hostname q2-mainline
@@ -82,31 +98,98 @@ player_read_ahead() {
     # END Q2 PLAYER READ-AHEAD
 }
 (
-    if [ -n "$peripherals_pid" ]; then
+    : > /run/q2/readahead-active
+    trap 'rm -f /run/q2/readahead-active' EXIT
+    # With built-in early kernel splash, start warming q2nd immediately rather
+    # than waiting for init-splash-attempted; fall back to waiting on modular
+    # kernels where display modules still load from SquashFS.
+    if [ -n "$peripherals_pid" ] && [ ! -d /sys/bus/platform/drivers/ingenic-x2000-dpu ]; then
         i=0
-        while [ "$i" -lt 1500 ] && [ ! -e /run/q2/init-splash-attempted ] &&
+        while [ "$i" -lt 3000 ] && [ ! -e /run/q2/init-splash-attempted ] &&
             kill -0 "$peripherals_pid" 2>/dev/null; do
-            if sleep 0.02 2>/dev/null; then
+            if sleep 0.01 2>/dev/null; then
                 i=$((i + 1))
             else
                 sleep 0.1 2>/dev/null || break
-                i=$((i + 5))
+                i=$((i + 10))
             fi
         done
     fi
-    player_read_ahead /usr/lib/libasound.so.2.0.0 /usr/lib/libq2platform.so \
-        /usr/share/alsa/alsa.conf /usr/share/q2nd/fonts/*.ttf
+    IFS= read -r _krel < /proc/sys/kernel/osrelease 2>/dev/null || _krel=$(uname -r)
+    # If bootstrap-init already launched freestanding q2nd/libs/fonts readahead
+    # at root mount, wait for it to finish (and for q2nd first-frame) before
+    # reading 8733bs.ko and wpa_supplicant so Wi-Fi never steals NAND bandwidth.
+    if [ -e /run/q2/bootstrap-ra-active ] || [ -e /run/q2/bootstrap-ra-done ]; then
+        _b=0
+        while [ -e /run/q2/bootstrap-ra-active ] && [ "$_b" -lt 60 ]; do
+            sleep 0.05
+            _b=$((_b + 1))
+        done
+        # Warm 8733bs.ko and wpa_supplicant only if bootstrap-init did not
+        # already stream them into page cache.
+        if [ ! -e /run/q2/wifi-mod-warm ] || [ ! -e /run/q2/wifi-wpa-warm ]; then
+            if [ -x /sbin/q2-readahead ]; then
+                /sbin/q2-readahead -n 5 -- /lib/modules/"$_krel"/extra/8733bs.ko /usr/sbin/wpa_supplicant
+            else
+                nice -n 10 cat /lib/modules/"$_krel"/extra/8733bs.ko /usr/sbin/wpa_supplicant
+            fi
+        fi
+    else
+        # Warm q2nd FIRST at nice 0 so first-frame launches 100% warm in RAM with
+        # zero SquashFS stalls, then warm 8733bs.ko and wpa_supplicant for Wi-Fi.
+        player_read_ahead /sbin/q2-clock-init /usr/sbin/q2-player-supervisor \
+            /usr/lib/libasound.so.2.0.0 /usr/lib/libq2platform.so \
+            /usr/share/alsa/alsa.conf /usr/share/q2nd/fonts/*.ttf \
+            /usr/share/fonts/dejavu/DejaVuSans.ttf \
+            /usr/share/fonts/noto-emoji/NotoEmoji-Regular.ttf \
+            /lib/modules/"$_krel"/extra/8733bs.ko /usr/sbin/wpa_supplicant
+    fi
+    : > /run/q2/wifi-mod-warm
+    : > /run/q2/wifi-wpa-warm
 ) > /dev/null 2>&1 &
 bootmark state-begin
+# Overlap early read-write microSD mount (MSC2 only) with state/bringup so
+# q2-installed-services finds /mnt/mmc already mounted. Wait for it before
+# services-admission so media_setup never races the mount.
+mmc_early_pid=
+(
+    n=0
+    while [ "$n" -lt 80 ] && [ ! -b /dev/mmcblk0p1 ]; do
+        sleep 0.01
+        n=$((n + 1))
+    done
+    card=$(readlink -f /sys/class/block/mmcblk0/device 2>/dev/null || :)
+    case "$card" in */13490000.mmc/*)
+        if [ -b /dev/mmcblk0p1 ] && mount -t exfat -o nosuid,nodev,noexec /dev/mmcblk0p1 /mnt/mmc 2>/dev/null; then
+            # Populate media_setup dentries synchronously right after mount so
+            # media_setup() hits warm exFAT cache before background WAL readahead
+            # touches mmc0.
+            [ -d /mnt/mmc/Q2Mainline/media ] || :
+            [ -f /mnt/mmc/Q2Mainline/legacy-media-v1 ] || :
+            (
+                if [ -x /sbin/q2-readahead ]; then
+                    /sbin/q2-readahead -n 0 -- /mnt/mmc/Q2Mainline/config.toml
+                fi
+                for _d in /mnt/mmc/Q2Mainline/media/cache/songs/partial \
+                    /mnt/mmc/Q2Mainline/media/cache/art \
+                    /mnt/mmc/Q2Mainline/media/offline \
+                    /mnt/mmc/Q2Mainline/media/audiobooks; do
+                    [ -d "$_d" ] || :
+                done
+                if [ -x /sbin/q2-readahead ]; then
+                    /sbin/q2-readahead -n 5 -b 131072 \
+                        -r /mnt/mmc/Q2Mainline/library.db 0:2 \
+                        -- /mnt/mmc/Q2Mainline/library.db-wal
+                fi
+            ) > /dev/null 2>&1 &
+        fi ;;
+    esac
+) &
+mmc_early_pid=$!
 /sbin/q2-state > /run/log/state 2>&1 || echo 'Internal state unavailable; diagnostics retained.'
 bootmark state-complete
 telemetry_ready=0
 if telemetry_fixture_setup; then telemetry_ready=1; else echo Q2_TELEMETRY_FIXTURE_REFUSED; fi
-# Retained crash evidence is copied after state admission, without holding up
-# diagnostics or player startup. The helper acknowledges only durable archives.
-if [ -x /sbin/q2-pstore ]; then
-    /sbin/q2-pstore > /run/log/pstore 2>&1 &
-fi
 bootmark diagnostic-usb-requested
 /sbin/q2-diagnostic-usb && {
     bootmark diagnostic-usb-ready
@@ -117,43 +200,47 @@ if [ -n "$peripherals_pid" ] && wait "$peripherals_pid"; then
     peripherals_ready=1
     bootmark peripherals-complete
 fi
-# Start the supplicant now when the player last wanted Wi-Fi (q2nd keeps
-# /state/network/autostart for Wi-Fi On without Offline Mode): association
-# overlaps the player's start, whose own `up` then returns at once. DHCP stays
-# with the player.
-if [ "$peripherals_ready" = 1 ] && [ "$(cat /run/q2/state-status 2>/dev/null)" = ready ] &&
-    [ -e /state/network/autostart ] && [ -x /usr/libexec/q2-network/wifi ]; then
-    bootmark wifi-early-requested
-    # Niced: on V0.57 the early start may have cost the first frame about
-    # 1 s (three boots); association still overlaps the player's start.
-    nice -n 10 /usr/libexec/q2-network/wifi up > /run/log/wifi-early 2>&1 &
+if [ -x /sbin/q2-clock-init ]; then
+    /sbin/q2-clock-init boot-marked
+else
+    bootmark clock-floor-begin
+    /etc/init.d/S02q2-clock start
+    bootmark clock-floor-returned
+    bootmark clock-trust-begin
+    /etc/init.d/S25q2-clock-trust start
+    bootmark clock-trust-returned
+    bootmark clock-services-complete
 fi
-bootmark clock-floor-begin
-/etc/init.d/S02q2-clock start
-bootmark clock-floor-returned
-bootmark clock-trust-begin
-/etc/init.d/S25q2-clock-trust start
-bootmark clock-trust-returned
 (
+    if [ -x /usr/bin/q2nd ]; then
+        _w=0
+        while [ ! -e /run/q2nd/ready ] && [ "$_w" -lt 30 ]; do
+            sleep 0.05
+            _w=$((_w + 1))
+        done
+    fi
     bootmark clock-network-begin
     [ ! -x /etc/init.d/S26q2-network-clock ] || /etc/init.d/S26q2-network-clock start
     bootmark clock-network-returned
 ) > /dev/null 2>&1 &
-bootmark clock-services-complete
 # A deliberate cold power-key boot (AXP2101 0x20 bit 0 = 0x01, not a watchdog
 # reset) gets one supervised recovery attempt even if boot-failures reached 3.
 boot_on=unread
-if [ "$peripherals_ready" = 1 ] && [ "$(cat /run/q2/state-status 2>/dev/null)" = ready ] &&
-    [ -f /state/app/boot-failures ] && [ "$(cat /state/app/boot-failures 2>/dev/null)" -ge 3 ] 2>/dev/null; then
-    /sbin/modprobe i2c-dev 2>/dev/null || :
-    boot_on=$(/usr/sbin/i2cget -f -y 6 0x34 0x20 2>/dev/null) || boot_on=unread
-    if [ "$boot_on" = 0x01 ]; then
-        printf '2\n' > /state/app/boot-failures.new 2>/dev/null && sync &&
-            mv -f /state/app/boot-failures.new /state/app/boot-failures && sync ||
-            rm -f /state/app/boot-failures.new
+if [ "$peripherals_ready" = 1 ] && state_is_ready &&
+    [ -f /state/app/boot-failures ]; then
+    IFS= read -r _bf < /state/app/boot-failures 2>/dev/null || _bf=0
+    if [ "$_bf" -ge 3 ] 2>/dev/null; then
+        /sbin/modprobe i2c-dev 2>/dev/null || :
+        boot_on=$(/usr/sbin/i2cget -f -y 6 0x34 0x20 2>/dev/null) || boot_on=unread
+        if [ "$boot_on" = 0x01 ]; then
+            printf '2\n' > /state/app/boot-failures.new 2>/dev/null && sync &&
+                mv -f /state/app/boot-failures.new /state/app/boot-failures && sync ||
+                rm -f /state/app/boot-failures.new
+        fi
     fi
 fi
 if [ "$peripherals_ready" = 1 ] && [ "$telemetry_ready" = 1 ]; then
+    [ -z "$mmc_early_pid" ] || wait "$mmc_early_pid" 2>/dev/null || :
     if [ -x /sbin/q2-installed-services ]; then
         # Complete the serialized launcher-admission handshake before enabling
         # USB automation; a background start used to race an export's stop.
@@ -173,14 +260,60 @@ bootmark services-requested
 # Power history (q2-factory projects/listening-reliability/STATUS.md, LR-013): the PMIC's power-on and
 # power-off sources (AXP2101 0x20/0x21) at each boot, beside q2-safe-poweroff's
 # own line, tell an orderly shutdown from a key or fault off. Last 64 lines.
-if [ "$(cat /run/q2/state-status 2>/dev/null)" = ready ]; then
+if state_is_ready; then
     # i2c-dev is a module nothing else loads at boot (V0.59 recorded "unread").
-    (/sbin/modprobe i2c-dev 2>/dev/null || :
+    # Defer slightly so i2cget + UBIFS write never contend with first-frame or early Wi-Fi.
+    (sleep 5
+     /sbin/modprobe i2c-dev 2>/dev/null || :
      on=$(/usr/sbin/i2cget -f -y 6 0x34 0x20 2>/dev/null) || on=unread
      off=$(/usr/sbin/i2cget -f -y 6 0x34 0x21 2>/dev/null) || off=unread
      h=/state/power-history
      { tail -n 63 "$h" 2>/dev/null; echo "boot up=$(cut -d' ' -f1 /proc/uptime) rtc=$(date +%s) on=$on off=$off peripherals=$peripherals_ready"; } > "$h.$$.new" &&
          mv "$h.$$.new" "$h" || rm -f "$h.$$.new") > /dev/null 2>&1 &
+fi
+# Start the supplicant right after player admission once 8733bs.ko is warm in
+# RAM (at nice 5 on CPU1/mmc1), overlapping SDIO firmware download with q2nd's
+# platform/library startup without stealing SPI-NAND, mmc0, or CPU0 from q2nd.
+if [ "$peripherals_ready" = 1 ] && state_is_ready &&
+    [ -e /state/network/autostart ] && [ -x /usr/libexec/q2-network/wifi ]; then
+    bootmark wifi-early-requested
+    (
+        if [ -e /run/q2/bootstrap-ra-active ]; then
+            _wm=0
+            while [ ! -e /run/q2/wifi-mod-warm ] && [ -e /run/q2/bootstrap-ra-active ] && [ "$_wm" -lt 75 ]; do
+                sleep 0.02
+                _wm=$((_wm + 1))
+            done
+        fi
+        /usr/libexec/q2-network/wifi up || exit 0
+        n=0
+        while [ "$n" -lt 1000 ] && [ ! -s /run/q2-network/dhcp.pid ] && [ -s /run/q2-network/wpa.pid ]; do
+            IFS= read -r _car < /sys/class/net/wlan0/carrier 2>/dev/null || _car=0
+            if [ "$_car" = 1 ]; then
+                /usr/libexec/q2-network/wifi dhcp || :
+                break
+            fi
+            sleep 0.02
+            n=$((n + 1))
+        done
+    ) > /run/log/wifi-early 2>&1 &
+fi
+# Wait briefly for q2nd first-frame (/run/q2nd/ready) before card-ssh stage and
+# usb-auto start so neither contends with q2nd's startup or cancels it mid-first-frame.
+# Check service.started (guaranteed present when q2-installed-services start returns,
+# whereas player.pid may not be written yet). Bounded to 2.0 s so diagnostics/USB
+# always proceed on fault.
+if [ -e /run/q2nd/service.started ] && [ ! -e /run/q2nd/ready ]; then
+    _w=0
+    while [ ! -e /run/q2nd/ready ] && [ "$_w" -lt 100 ]; do
+        sleep 0.02
+        _w=$((_w + 1))
+    done
+fi
+# Retained crash evidence is copied after first-frame, without holding up
+# diagnostics or player startup. The helper acknowledges only durable archives.
+if [ -x /sbin/q2-pstore ]; then
+    /sbin/q2-pstore > /run/log/pstore 2>&1 &
 fi
 # Take one bounded snapshot before USB automation can release the card.
 if [ -x /sbin/q2-card-ssh ] &&
