@@ -170,7 +170,7 @@ def main():
     p.add_argument('--toolchain-repo', type=Path,
                    help='with --x2000-c: the q2-toolchain checkout whose pinned X2000 compiler built it')
     p.add_argument('--root-compression', choices=sorted(root_compression.SETTINGS), default=None,
-                   help='root SquashFS setting; defaults to zstd19-128k when the kernel enables CONFIG_SQUASHFS_ZSTD, else xz-128k')
+                   help='root SquashFS setting; defaults to lz4-128k when CONFIG_SQUASHFS_LZ4=y, else zstd19-128k when CONFIG_SQUASHFS_ZSTD=y, else xz-128k')
     p.add_argument('--bluetooth-firmware', type=Path,
                    help='locally sourced hardware Bluetooth firmware; never a QEMU fixture input')
     p.add_argument('--release-tag', default='unreleased', help='candidate release identity, matching its eventual update package')
@@ -344,8 +344,10 @@ def main():
         raise RuntimeError('runtime resources changed during build')
     # Every installed Rust binary carries the notices its build recorded.
     third_party_notices.validate(root, notice_hashes)
+    _cfg_lines = config.splitlines()
     root_comp = (a.root_compression
-                 or ('zstd19-128k' if 'CONFIG_SQUASHFS_ZSTD=y' in config.splitlines() else root_compression.DEFAULT))
+                 or ('lz4-128k' if 'CONFIG_SQUASHFS_LZ4=y' in _cfg_lines
+                     else ('zstd19-128k' if 'CONFIG_SQUASHFS_ZSTD=y' in _cfg_lines else root_compression.DEFAULT)))
     root_compression.kernel_reads(root_comp, config)
     installed_app = root / 'usr/bin/q2nd'
     if (installed_app.resolve() != installed_app or not installed_app.is_file()
