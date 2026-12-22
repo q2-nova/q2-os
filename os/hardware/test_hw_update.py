@@ -52,6 +52,14 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual((self.card/'TEST-selector-written').read_bytes(), b'ota:kernel2'.ljust(256,b' ')+b'\xff'*1792)
         self.assertTrue((self.card/'.q2-update'/self.sha/'update.tar').exists())
 
+    def test_apply_no_reboot_arms_selector_without_rebooting(self):
+        self.stage()
+        result = self.call('apply', '--no-reboot', self.sha, self.card)
+        self.assertIn('no reboot', result.stdout)
+        self.assertEqual((self.card/'recovery-update/xImage').read_bytes(), kernel())
+        self.assertEqual((self.card/'TEST-selector-written').read_bytes(), b'ota:kernel2'.ljust(256, b' ') + b'\xff'*1792)
+        self.assertTrue((self.card/'.q2-update'/self.sha/'update.tar').exists())
+
     def test_payload_tamper_never_arms(self):
         self.stage(); (self.card/'.q2-update'/self.sha/'recovery-update/xImage').write_bytes(b'bad')
         self.call('apply',self.sha,self.card,ok=False)

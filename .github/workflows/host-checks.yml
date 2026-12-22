@@ -66,11 +66,14 @@ jobs:
         run: |
           python3 os/hardware/test_hostkey.py
           python3 os/hardware/test_package.py
+          python3 os/hardware/test_hw_update.py
           python3 os/hardware/test_player_bringup.py
           python3 os/install/test_ssh_mux.py
           python3 os/test_launcher.py
           python3 os/test_installed_services.py
           python3 os/test_poweroff.py
+          python3 os/test_ota_apply.py
+          python3 os/test_app_update.py
           python3 os/test_system_sleep.py
           python3 os/test_supervisor_boot_accounting.py
           python3 os/test_usb_storage.py

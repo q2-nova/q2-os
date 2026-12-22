@@ -56,16 +56,52 @@ write_state() {
     mv -f "$D/state.new" "$D/state"
     sync
 }
+read_os_platform_abi() {
+    # Extract platform_library_sha256 and portal_helper.protocol from /etc/q2-os-release.json
+    # without external JSON parsers (BusyBox awk only).
+    os_platform_sha=$(awk '
+        match($0, /"platform_library_sha256"[[:space:]]*:[[:space:]]*"[0-9a-f]{64}"/) {
+            s = substr($0, RSTART, RLENGTH)
+            sub(/^.*:[[:space:]]*"/, "", s)
+            sub(/"$/, "", s)
+            print s
+            exit
+        }
+    ' "$OS")
+    os_portal_proto=$(awk '
+        /"portal_helper"[[:space:]]*:/ { in_portal = 1 }
+        in_portal && match($0, /"protocol"[[:space:]]*:[[:space:]]*[0-9]+/) {
+            s = substr($0, RSTART, RLENGTH)
+            sub(/^.*:[[:space:]]*/, "", s)
+            print s
+            exit
+        }
+        in_portal && /}/ { in_portal = 0 }
+    ' "$OS")
+    is_hash "$os_platform_sha" || fail 'invalid OS platform library digest'
+    case "$os_portal_proto" in ''|*[!0-9]*) fail 'invalid OS portal protocol';; esac
+}
 read_manifest() {
     regular "$1" && [ "$(wc -c < "$1")" -le 256 ] && [ "$(wc -l < "$1")" -eq 1 ] || fail 'invalid manifest'
     raw=$(cat "$1")
     set -f; set -- $raw; set +f
-    [ "$#" = 5 ] && [ "$1" = Q2APP1 ] || fail 'invalid manifest fields'
-    [ "$raw" = "$1 $2 $3 $4 $5" ] || fail 'noncanonical manifest'
-    version=$2 app_sha=$3 image_sha=$4 os_sha=$5
-    printf '%s\n' "$version" | awk '/^[0-9]+\.[0-9]+\.[0-9]+$/ {ok=1} END {exit !ok}' || fail 'invalid version'
-    is_hash "$app_sha" && is_hash "$image_sha" && is_hash "$os_sha" || fail 'invalid manifest digest'
-    [ "$(hash "$OS")" = "$os_sha" ] || fail 'OS release mismatch'
+    if [ "$#" = 5 ] && [ "$1" = Q2APP1 ]; then
+        [ "$raw" = "$1 $2 $3 $4 $5" ] || fail 'noncanonical manifest'
+        version=$2 app_sha=$3 image_sha=$4 os_sha=$5
+        printf '%s\n' "$version" | awk '/^[0-9]+\.[0-9]+\.[0-9]+$/ {ok=1} END {exit !ok}' || fail 'invalid version'
+        is_hash "$app_sha" && is_hash "$image_sha" && is_hash "$os_sha" || fail 'invalid manifest digest'
+        [ "$(hash "$OS")" = "$os_sha" ] || fail 'OS release mismatch'
+    elif [ "$#" = 6 ] && [ "$1" = Q2APP2 ]; then
+        [ "$raw" = "$1 $2 $3 $4 $5 $6" ] || fail 'noncanonical manifest'
+        version=$2 app_sha=$3 image_sha=$4 platform_sha=$5 portal_proto=$6
+        printf '%s\n' "$version" | awk '/^[0-9]+\.[0-9]+\.[0-9]+$/ {ok=1} END {exit !ok}' || fail 'invalid version'
+        is_hash "$app_sha" && is_hash "$image_sha" && is_hash "$platform_sha" || fail 'invalid manifest digest'
+        case "$portal_proto" in ''|*[!0-9]*) fail 'invalid manifest portal protocol';; esac
+        read_os_platform_abi
+        [ "$os_platform_sha" = "$platform_sha" ] && [ "$os_portal_proto" = "$portal_proto" ] || fail 'OS platform ABI mismatch'
+    else
+        fail 'invalid manifest fields'
+    fi
 }
 image_path() { printf '%s/%s.squashfs' "$D" "$1"; }
 verify_image() {
@@ -297,6 +333,16 @@ control() {
     [ "$(cat "$STATE_STATUS" 2>/dev/null)" = ready ] && usb_local || fail 'storage is not locally available'
     case "$action" in
         stage) update_lock; stage "$@"; update_unlock ;;
+        clear-staged)
+            update_lock; read_state
+            [ "$phase" = stable ] || fail 'cannot clear staged candidate during trial'
+            if [ "$staged" != none ]; then
+                obsolete=$staged; staged=none; write_state
+                if [ "$obsolete" != "$active" ] && [ "$obsolete" != "$previous" ]; then
+                    rm -f "$(image_path "$obsolete")" "$D/$obsolete.manifest"; sync
+                fi
+            fi
+            update_unlock ;;
         apply)
             update_lock; read_state
             [ "$phase" = stable ] && [ "$staged" != none ] || fail 'no staged candidate'
@@ -326,10 +372,10 @@ control() {
 
 action=${1:-}; [ "$#" -eq 0 ] || shift
 case "$action" in
-    capability) [ "$#" = 0 ] || fail 'capability takes no arguments'; echo 'Q2APP1 max-image=8388608 reserve=2097152';;
+    capability) [ "$#" = 0 ] || fail 'capability takes no arguments'; echo 'Q2APP2 max-image=8388608 reserve=2097152';;
     status) [ "$#" = 0 ] || fail 'status takes no arguments'; setup; read_state; printf 'Q2STATE1 %s %s %s %s\n' "$active" "$previous" "$staged" "$phase";;
     stage|confirm) control "$@";;
-    apply|rollback|disable) [ "$#" = 0 ] || fail 'unexpected arguments'; control "$@";;
+    apply|rollback|disable|clear-staged) [ "$#" = 0 ] || fail 'unexpected arguments'; control "$@";;
     prepare)
         [ "$#" = 0 ] || fail 'unexpected arguments'
         if [ -d /state ] && [ ! -L /state ] && [ ! -L "$D" ] && [ ! -L "$R" ] && [ -f "$OS" ] && [ ! -L "$OS" ] &&
@@ -344,5 +390,5 @@ case "$action" in
         fi ;;
     failed) [ "$#" = 0 ] || fail 'unexpected arguments'; setup; update_lock; failed; update_unlock;;
     unmount) [ "$#" = 0 ] || fail 'unexpected arguments'; setup; update_lock; unmount_app; update_unlock;;
-    *) fail 'usage: q2-app-update capability|status|stage|apply|confirm|rollback|disable';;
+    *) fail 'usage: q2-app-update capability|status|stage|clear-staged|apply|confirm|rollback|disable';;
 esac
