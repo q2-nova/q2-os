@@ -3,21 +3,46 @@
 set -eu
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 umask 077
-mkdir -p /run/q2 /mnt/userdata /state
+[ -d /run/q2 ] && [ -d /mnt/userdata ] && [ -d /state ] || mkdir -p /run/q2 /mnt/userdata /state
+_w=0
+while [ -e /run/q2/ubi-preattaching ] && [ "$_w" -lt 500 ]; do
+    sleep 0.01
+    _w=$((_w + 1))
+done
+IFS= read -r _pre < /run/q2/state-status 2>/dev/null || _pre=
+if [ "$_pre" = ready ]; then
+    _has_ud=0
+    _has_st=0
+    while read -r _dev _mnt _fs _rest; do
+        [ "$_mnt" = /mnt/userdata ] && [ "$_fs" = ubifs ] && _has_ud=1
+        [ "$_mnt" = /state ] && [ "$_fs" = ubifs ] && _has_st=1
+    done < /proc/mounts
+    if [ "$_has_ud" = 1 ] && [ "$_has_st" = 1 ]; then
+        echo Q2_STATE=ready
+        exit 0
+    fi
+fi
 echo missing > /run/q2/state-status
 fail() { echo "Q2_STATE_ERROR: $*" >&2; exit 1; }
 number=
 for path in /sys/class/mtd/mtd[0-9]*; do
     [ -f "$path/name" ] || continue
-    [ "$(cat "$path/name")" = userdata ] || continue
+    IFS= read -r val < "$path/name" || continue
+    [ "$val" = userdata ] || continue
     [ -z "$number" ] || fail 'duplicate userdata partition'
     number=${path##*mtd}
 done
 [ -n "$number" ] || fail 'userdata partition absent'
+_w=0
+while [ -e /run/q2/ubi-preattaching ] && [ "$_w" -lt 500 ]; do
+    sleep 0.01
+    _w=$((_w + 1))
+done
 ubi=
 for path in /sys/class/ubi/ubi[0-9]*; do
     [ -f "$path/mtd_num" ] || continue
-    [ "$(cat "$path/mtd_num")" = "$number" ] || continue
+    IFS= read -r val < "$path/mtd_num" || continue
+    [ "$val" = "$number" ] || continue
     [ -z "$ubi" ] || fail 'duplicate UBI attachment'
     ubi=${path##*/}
 done
@@ -29,18 +54,19 @@ fi
 volume=
 for path in /sys/class/ubi/"$ubi"_*; do
     [ -f "$path/name" ] || continue
-    [ "$(cat "$path/name")" = user_data ] || continue
+    IFS= read -r val < "$path/name" || continue
+    [ "$val" = user_data ] || continue
     [ -z "$volume" ] || fail 'duplicate user_data volume'
     volume=${path##*/}
 done
 [ -n "$volume" ] || fail 'user_data volume missing; explicit provisioning required'
 mount -t ubifs -o nosuid,nodev "/dev/$volume" /mnt/userdata || fail 'UBIFS mount failed'
 [ ! -L /mnt/userdata/q2-mainline ] || fail 'state namespace is a symlink'
-mkdir -p /mnt/userdata/q2-mainline
+[ -d /mnt/userdata/q2-mainline ] || mkdir -p /mnt/userdata/q2-mainline
 mount --bind /mnt/userdata/q2-mainline /state || fail 'state bind failed'
 for dir in Q2Navidrome trust; do
     [ ! -L "/state/$dir" ] || fail 'state subdirectory is a symlink'
-    mkdir -p "/state/$dir"
+    [ -d "/state/$dir" ] || mkdir -p "/state/$dir"
 done
 echo ready > /run/q2/state-status
 echo Q2_STATE=ready

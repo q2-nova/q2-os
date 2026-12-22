@@ -78,6 +78,23 @@ class FastReassoc(unittest.TestCase):
         self.assertIn('-I "$RUN/initial.conf"', src)
         self.assertIn('    record_channel\n    stop_owned "$RUN/dhcp.pid" udhcpc', src, 'down records the channel before stopping the link')
 
+    def test_persists_last_freq_to_state_for_cold_boot_fallback(self):
+        r, last, _, _, _ = run([
+            'record_channel',
+            'rm -f "$RUN/last-freq"',
+            'initial_overlay',
+            'cat "$STATE/last-freq" > "$FIXTURE/events"',
+        ], channel='36')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(last, None)
+        # initial_overlay fell back to $STATE/last-freq and produced 5180
+        r2, _, conf, events, _ = run([
+            'printf "5180\\n" > "$STATE/last-freq"',
+            'initial_overlay',
+        ], last=None)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual(conf, 'initial_freq_list=5180\n')
+
 
 if __name__ == '__main__':
     unittest.main()

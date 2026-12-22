@@ -18,6 +18,8 @@ SETTINGS = {
     'xz-128k': dict(compressor='xz', block=131072, args=['-comp', 'xz', '-b', '131072']),
     'zstd19-128k': dict(compressor='zstd', block=131072,
                         args=['-comp', 'zstd', '-Xcompression-level', '19', '-b', '131072']),
+    'lz4-128k': dict(compressor='lz4', block=131072, args=['-comp', 'lz4', '-Xhc', '-b', '131072']),
+    'lzo-128k': dict(compressor='lzo', block=131072, args=['-comp', 'lzo', '-b', '131072']),
     'gzip-128k': dict(compressor='gzip', block=131072, args=['-comp', 'gzip', '-b', '131072']),
 }
 DEFAULT = 'xz-128k'

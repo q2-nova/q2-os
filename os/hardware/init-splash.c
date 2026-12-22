@@ -48,12 +48,7 @@ static int note(int x, int y)
 
 static uint32_t splash_pixel(int x, int y)
 {
-    if (note(x, y)) return 0xffc0c0c0;
-    /* Subtle static progress track beneath the emblem so boot activity is obvious. */
-    if (y >= 224 && y < 228 && x >= 127 && x < 248) {
-        return (x < 172) ? 0xff808080 : 0xff282828;
-    }
-    return 0xff101010;
+    return note(x, y) ? 0xffc0c0c0 : 0xff101010;
 }
 
 static void paint(uint8_t *pixels, uint32_t pitch)
@@ -89,6 +84,16 @@ static void ensure_backlight(void)
     (void)fclose(f);
 }
 
+static int backlight_is_lit(void)
+{
+    unsigned current = 0;
+    FILE *f = fopen("/sys/class/backlight/backlight/brightness", "r");
+    if (!f) return 0;
+    if (fscanf(f, "%u", &current) != 1) current = 0;
+    fclose(f);
+    return current != 0;
+}
+
 int main(void)
 {
     int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
@@ -101,9 +106,6 @@ int main(void)
     if (fstat(fd, &st) || !S_ISCHR(st.st_mode) ||
         ioctl(fd, FBIOGET_FSCREENINFO, &fixed) ||
         ioctl(fd, FBIOGET_VSCREENINFO, &variable) || !layout(&fixed, &variable)) goto done;
-    size_t size = (size_t)fixed.line_length * 375;
-    pixels = malloc(size);
-    if (!pixels) goto done;
     /* fbcon owns a live cursor even though boot logs use the serial port.
      * Its next redraw can overwrite our pixels. Keep the local VT graphical
      * for the graphical player; UART diagnostics are unaffected. */
@@ -115,6 +117,16 @@ int main(void)
         if (ioctl(tty, KDSETMODE, KD_GRAPHICS)) goto done;
         changed_console = 1;
     }
+    /* When the built-in DPU already painted the identical early splash and lit
+     * the backlight during kernel boot, preserve the VT lock without redundant
+     * fbdev pwrite/FBIOBLANK work. */
+    if (backlight_is_lit()) {
+        status = 0;
+        goto done;
+    }
+    size_t size = (size_t)fixed.line_length * 375;
+    pixels = malloc(size);
+    if (!pixels) goto done;
     paint(pixels, fixed.line_length);
     size_t offset = 0;
     while (offset < size) {

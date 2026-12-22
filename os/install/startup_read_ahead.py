@@ -97,14 +97,24 @@ def checked_record(record, player):
 
 def commands(record):
     if record is None or record['mode'] == 'full':
-        return FALLBACK
+        return (
+            '    if [ -x /sbin/q2-readahead ]; then\n'
+            '        /sbin/q2-readahead -n 0 -- /usr/bin/q2nd "$@"\n'
+            '        return 0\n'
+            '    fi\n'
+            + FALLBACK
+        )
     # Runtime guard handles a future composer inheriting the init script while
     # changing the immutable root's app/release metadata. Use ash builtins only.
     digest = record['app_sha256']
+    specs = ' '.join(f'{skip}:{count}' for skip, count in record['ranges'])
     return (
         '    while IFS= read -r metadata_line; do\n'
         '        case "$metadata_line" in\n'
         f'            \'  "app_sha256": "{digest}"\'|\'  "app_sha256": "{digest}",\')\n'
+        '                if [ -x /sbin/q2-readahead ]; then\n'
+        f'                    /sbin/q2-readahead -n 0 -b {BLOCK} -r /usr/bin/q2nd {specs} -- "$@" && return 0\n'
+        '                fi\n'
         + ''.join(f'                nice -n 10 dd if=/usr/bin/q2nd bs={BLOCK} skip={skip} count={count} || break\n'
                   for skip, count in record['ranges'])
         + '                [ "$#" = 0 ] || nice -n 10 cat "$@"\n'
@@ -136,6 +146,94 @@ def render(source, record):
     return updated
 
 
+BOOTSTRAP_MANIFEST = 'etc/q2/bootstrap-readahead'
+BOOTSTRAP_PRE_FILES = (
+    '/sbin/q2-installed-services',
+    '/sbin/q2-clock-init',
+    '/usr/sbin/q2-player-supervisor',
+    '/sbin/q2-state',
+    '/sbin/q2-player-bringup',
+)
+BOOTSTRAP_LIB_FILES = (
+    '/usr/lib/libq2platform.so',
+    '/lib/libgcc_s.so.1',
+    '/lib/libm.so.6',
+    '/usr/lib/libasound.so.2.0.0',
+    '/usr/share/alsa/alsa.conf',
+)
+BOOTSTRAP_FONT_FILES = (
+    '/usr/share/q2nd/fonts/OpenSans-Regular.ttf',
+    '/usr/share/q2nd/fonts/OpenSans-SemiBold.ttf',
+    '/usr/share/q2nd/fonts/OpenSans-Bold.ttf',
+    '/usr/share/fonts/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/noto-emoji/NotoEmoji-Regular.ttf',
+)
+
+
+def _split_profile_ranges(profile):
+    """Return (home_ranges, first_play_extra_ranges) when profile has both stages."""
+    if profile is None or not profile.is_file():
+        return None, None
+    try:
+        value = json.loads(profile.read_bytes())
+        stages = value.get('blocks')
+        if not isinstance(stages, dict) or set(stages) != {'home', 'first_play'}:
+            return None, None
+        home = set(stages['home'])
+        extra = set(stages['first_play']) - home
+        return ranges(home), ranges(extra)
+    except Exception:
+        return None, None
+
+
+def write_bootstrap_manifest(root, record, profile=None):
+    """Write compact manifest read by freestanding bootstrap-init right after mounting root."""
+    if not (root / APP).is_file():
+        return
+    lines = []
+    for path in BOOTSTRAP_PRE_FILES:
+        if (root / path.lstrip('/')).is_file():
+            lines.append(f'F {path}\n')
+    lines.append('W\n')
+    # Warm dynamic libraries and ALSA config first so ld.so never stalls on
+    # SPI-NAND when q2nd launches, then home blocks, then fonts, then any
+    # remaining first_play-only blocks.
+    for path in BOOTSTRAP_LIB_FILES:
+        if (root / path.lstrip('/')).is_file():
+            lines.append(f'F {path}\n')
+    home_ranges, extra_ranges = _split_profile_ranges(profile) if (
+        record is not None and record.get('mode') == 'selected'
+    ) else (None, None)
+    if home_ranges:
+        for skip, count in home_ranges:
+            lines.append(f'R {skip} {count} /{APP}\n')
+    elif record is not None and record.get('mode') == 'selected' and record.get('ranges'):
+        for skip, count in record['ranges']:
+            lines.append(f'R {skip} {count} /{APP}\n')
+    else:
+        lines.append(f'F /{APP}\n')
+    for path in BOOTSTRAP_FONT_FILES:
+        if (root / path.lstrip('/')).is_file():
+            lines.append(f'F {path}\n')
+    lines.append('T player-warm\n')
+    # Stream Wi-Fi module and supplicant right after player+fonts are warm in RAM
+    # so wifi-early can insmod 8733bs.ko from RAM while q2nd finishes first-frame.
+    for mod in sorted(root.glob('lib/modules/*/extra/8733bs.ko')):
+        if mod.is_file():
+            lines.append(f'F /{mod.relative_to(root).as_posix()}\n')
+            break
+    lines.append('T wifi-mod-warm\n')
+    if (root / 'usr/sbin/wpa_supplicant').is_file():
+        lines.append('F /usr/sbin/wpa_supplicant\n')
+    lines.append('T wifi-wpa-warm\n')
+    if extra_ranges:
+        for skip, count in extra_ranges:
+            lines.append(f'R {skip} {count} /{APP}\n')
+    target = root / BOOTSTRAP_MANIFEST
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(''.join(lines))
+
+
 def install(root, profile, block_size=BLOCK):
     """Refresh the managed init region and return its exact packaging record."""
     init = root / INIT
@@ -148,6 +246,7 @@ def install(root, profile, block_size=BLOCK):
     updated = render(source, record)
     if updated != source:
         init.write_text(updated)
+    write_bootstrap_manifest(root, record, profile=profile)
     return record
 
 

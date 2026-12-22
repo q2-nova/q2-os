@@ -1,9 +1,21 @@
 #!/bin/sh
-grep -qw q2.diagnostic=1 /proc/cmdline && exit 0
+IFS= read -r _cmdline < /proc/cmdline 2>/dev/null || _cmdline=
+case " $_cmdline " in *" q2.diagnostic=1 "*) exit 0 ;; esac
 case "$1" in
 start)
-    mkdir -p /run/q2nd /state/app
-    /usr/sbin/q2-player-supervisor >> /run/q2nd/supervisor.log 2>&1 &
+    [ -d /run/q2nd ] && [ -d /state/app ] || mkdir -p /run/q2nd /state/app
+    _sup_alive=0
+    if [ -f /run/q2nd/supervisor.pid ]; then
+        _spid=$(cat /run/q2nd/supervisor.pid 2>/dev/null) || _spid=
+        case "$_spid" in ''|*[!0-9]*) _spid= ;; esac
+        if [ -n "$_spid" ] && [ "$_spid" -gt 1 ] && kill -0 "$_spid" 2>/dev/null; then
+            _scomm=$(cat "/proc/$_spid/comm" 2>/dev/null) || _scomm=
+            case "$_scomm" in q2-player-super*) _sup_alive=1 ;; esac
+        fi
+    fi
+    if [ "$_sup_alive" = 0 ]; then
+        /usr/sbin/q2-player-supervisor >> /run/q2nd/supervisor.log 2>&1 &
+    fi
     # A retained player normally needs only the supervisor to bind its
     # socket. Poll promptly at first, then keep the existing slow-start budget.
     wait_ms=0

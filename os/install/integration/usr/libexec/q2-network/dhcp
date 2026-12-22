@@ -113,6 +113,27 @@ case "${1:-}" in
                 printf '%s wifi-ipv4-ready\n' "$uptime" >> "$RUN/connect-times" || : ;;
             esac
         fi
+        # Record associated integer channel frequency (write-on-change only) so
+        # cold reboots/power-loss still benefit from single-channel fast scan.
+        ch=$(sed -n 's/^cur_channel=\([0-9]*\),.*/\1/p' "$PROC/net/rtl8733bs/wlan0/ap_info" 2>/dev/null | head -1) || ch=
+        case "$ch" in ''|*[!0-9]*) ;; *)
+            freq=
+            if [ "$ch" -ge 1 ] && [ "$ch" -le 13 ]; then freq=$((2407 + 5 * ch))
+            elif [ "$ch" = 14 ]; then freq=2484
+            elif [ "$ch" -ge 32 ] && [ "$ch" -le 177 ]; then freq=$((5000 + 5 * ch))
+            fi
+            if [ -n "$freq" ]; then
+                printf '%s\n' "$freq" > "$RUN/last-freq" 2>/dev/null || :
+                if [ -d /state/network ] && [ -w /state/network ] && [ ! -L /state/network/last-freq ]; then
+                    prev=$(cat /state/network/last-freq 2>/dev/null || :)
+                    if [ "$prev" != "$freq" ]; then
+                        printf '%s\n' "$freq" > /state/network/last-freq.new 2>/dev/null &&
+                            mv -f /state/network/last-freq.new /state/network/last-freq 2>/dev/null ||
+                            rm -f /state/network/last-freq.new 2>/dev/null || :
+                    fi
+                fi
+            fi ;;
+        esac
         # Optional next-release NTP uses its own explicit time provenance;
         # DHCP itself never changes the clock or enables the HTTPS gate.
         if [ -x /usr/libexec/q2-network/time ]; then
